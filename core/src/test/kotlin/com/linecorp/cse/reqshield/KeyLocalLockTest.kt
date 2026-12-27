@@ -725,11 +725,28 @@ class KeyLocalLockTest : BaseKeyLockTest {
         keyLock.shutdown()
     }
 
+    /**
+     * The lock map is shared in the JVM by key. A configured lock and a lock inside a ReqShield instance must not
+     * share an entry, also when the cache key starts with the scope text of that instance.
+     */
+    @Test
+    fun `a key that starts with the scope of an instance does not reach the lock of that instance`() {
+        val scoped = KeyLocalLock(60_000L, "instance-1:")
+        val configured = KeyLocalLock(60_000L)
+        val key = "scope-test-${java.util.UUID.randomUUID()}"
+
+        val scopedToken = assertNotNull(scoped.tryLock(key, LockType.CREATE))
+        val configuredToken = assertNotNull(configured.tryLock("instance-1:$key", LockType.CREATE))
+
+        assertTrue(scoped.unLock(key, LockType.CREATE, scopedToken))
+        assertTrue(configured.unLock("instance-1:$key", LockType.CREATE, configuredToken))
+    }
+
     /** Mirrors KeyLocalLock's private buildLockKey so the test can look up the same map key. */
     private fun buildLockKeyForTest(
         key: String,
         lockType: LockType,
-    ) = "${com.linecorp.cse.reqshield.support.constant.ConfigValues.LOCK_KEY_PREFIX}${key}_${lockType.name}"
+    ) = "${com.linecorp.cse.reqshield.support.constant.ConfigValues.LOCK_KEY_PREFIX}local:${key}_${lockType.name}"
 
     private fun doWork() = Thread.sleep(1000)
 }

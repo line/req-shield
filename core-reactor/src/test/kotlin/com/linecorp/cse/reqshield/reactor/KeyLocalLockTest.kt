@@ -320,11 +320,30 @@ class KeyLocalLockTest : BaseKeyLockTest {
         return field.get(null) as Map<String, Any>
     }
 
+    /**
+     * The lock map is shared in the JVM by key. A configured lock and a lock inside a ReqShield instance must not
+     * share an entry, also when the cache key starts with the scope text of that instance.
+     */
+    @Test
+    fun `a key that starts with the scope of an instance does not reach the lock of that instance`() {
+        val scoped = KeyLocalLock(60_000L, "instance-1:")
+        val configured = KeyLocalLock(60_000L)
+        val key = "scope-test-${java.util.UUID.randomUUID()}"
+
+        val scopedToken = scoped.tryLock(key, LockType.CREATE).block()
+        assertNotNull(scopedToken)
+        val configuredToken = configured.tryLock("instance-1:$key", LockType.CREATE).block()
+        assertNotNull(configuredToken)
+
+        StepVerifier.create(scoped.unLock(key, LockType.CREATE, scopedToken)).expectNext(true).verifyComplete()
+        StepVerifier.create(configured.unLock("instance-1:$key", LockType.CREATE, configuredToken)).expectNext(true).verifyComplete()
+    }
+
     /** Mirrors KeyLocalLock's private completeKey so the test can look up the same map key. */
     private fun lockMapKeyOf(
         key: String,
         lockType: LockType,
-    ) = "$LOCK_KEY_PREFIX${key}_${lockType.name}"
+    ) = "${LOCK_KEY_PREFIX}local:${key}_${lockType.name}"
 
     @Test
     fun `unLock removes the map entry right away instead of leaving it until expiry`() {

@@ -16,6 +16,7 @@
 
 package com.linecorp.cse.reqshield.kotlin.coroutine
 
+import com.linecorp.cse.reqshield.support.constant.ConfigValues.GLOBAL_CREATION_FRONT_KEY_PREFIX
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -32,7 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Two ReqShield instances that use the same key for caches and lock stores of their own. With a lock that is not
  * the local lock, a request of one instance must not wait for a request of the other, as in version 1.2.0. The
- * tests use only the public API.
+ * tests use only the public API, except to read a creation signal or the scope of an instance.
  */
 class ReqShieldInstanceIsolationTest {
     private val key = "isolation-${UUID.randomUUID()}"
@@ -237,6 +238,61 @@ class ReqShieldInstanceIsolationTest {
         assertNull(ProbeShields.openCreationSignalOf(b, key))
         // The waiters of instance a still wait for the request of instance a
         assertSame(signalOfA, ProbeShields.openCreationSignalOf(a, key))
+    }
+
+    @Test
+    fun aKeyWithTheScopeOfAnotherInstanceShouldNotWaitForACreationOfThatInstance() {
+        val storeB = ProbeStore()
+        val a = ProbeShields.instance(ProbeStore(), global = true)
+        val b = ProbeShields.shield(storeB, global = false)
+        // Without a scope of its own, the local lock of instance b would use the entry of the front lock of instance a
+        val craftedKey = a.instanceScope + GLOBAL_CREATION_FRONT_KEY_PREFIX + key
+        holdTheSupplierOf(ProbeShields.callOf(a))
+
+        val (value, millis) = ProbeShields.burst(1) { b(craftedKey) { "b" } }.single()
+
+        assertEquals("b", value)
+        assertEquals(1L, endOther.count, "the request returned only after the other instance ended")
+        // Far below the 3 s of cache reads that a wait for instance a would take
+        assertTrue(millis < 2_000, "the request took $millis ms")
+        // A request that gives up its wait calls the supplier, but it does not write the cache
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (storeB.cache[craftedKey] == null && System.nanoTime() < deadline) Thread.sleep(5)
+        assertEquals("b", storeB.cache[craftedKey]?.value)
+    }
+
+    @Test
+    fun aRefreshOfAKeyWithTheScopeOfAnotherInstanceShouldNotStopARefreshOfThatInstance() {
+        val storeA = ProbeStore()
+        val storeB = ProbeStore()
+        val a = ProbeShields.instance(storeA, global = false, onlyCreate = true)
+        val b = ProbeShields.shield(storeB, global = false)
+        // Without a scope of its own, the local lock of instance b would use the entry of the refresh lock of instance a
+        val craftedKey = a.instanceScope + key
+        storeA.putOldEntry(key)
+        storeB.putOldEntry(craftedKey)
+        val aRefreshing = CountDownLatch(1)
+        val bRefreshing = CountDownLatch(1)
+
+        assertEquals(
+            "old",
+            b(craftedKey) {
+                bRefreshing.countDown()
+                endOther.await(20, TimeUnit.SECONDS)
+                "b"
+            },
+        )
+        assertTrue(bRefreshing.await(5, TimeUnit.SECONDS), "the refresh of instance b did not start")
+        assertEquals(
+            "old",
+            ProbeShields.callOf(a)(key) {
+                aRefreshing.countDown()
+                "a"
+            },
+        )
+
+        assertTrue(aRefreshing.await(5, TimeUnit.SECONDS), "instance a did not refresh while instance b refreshed")
+        assertEquals(1L, endOther.count)
     }
 
     @Test
