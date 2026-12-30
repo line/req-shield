@@ -36,6 +36,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * A request that waits for the holder of a creation lock or for a refresh waits for the signal of that holder, not
@@ -67,6 +68,8 @@ class ReqShieldCreationSignalTest {
         maxAttemptGetCache: Int = 60,
         lockTimeoutMillis: Long = 3000,
         executor: Executor = pool,
+        // Runs after the cache was read and before the read returns, with the number of the read
+        beforeReadReturns: (Int) -> Unit = {},
     ): ReqShield<Product> =
         ReqShield(
             ReqShieldConfiguration(
@@ -76,8 +79,9 @@ class ReqShieldCreationSignalTest {
                     true
                 },
                 getCacheFunction = { cacheKey ->
-                    check(cacheReads.incrementAndGet() <= failReadsAfter.get()) { "the cache is down" }
-                    cache[cacheKey]
+                    val read = cacheReads.incrementAndGet()
+                    check(read <= failReadsAfter.get()) { "the cache is down" }
+                    cache[cacheKey].also { beforeReadReturns(read) }
                 },
                 executor = executor,
                 maxAttemptGetCache = maxAttemptGetCache,
@@ -118,6 +122,43 @@ class ReqShieldCreationSignalTest {
         assertTrue(waitAfterReleaseMillis < 25, "the waiter ended $waitAfterReleaseMillis ms after the release")
         assertEquals(product, holder.get(2, TimeUnit.SECONDS).value)
         assertEquals(1, supplierCalls.get())
+    }
+
+    @Test
+    fun aCacheWriteThatTheReadMissedShouldEndTheWaitAtOnce() {
+        val supplierStarted = CountDownLatch(1)
+        val finishSupplier = CountDownLatch(1)
+        val missReturnedAtNanos = AtomicLong()
+        // Read 4 is the first read in the wait of the waiter. It misses, and the holder writes the entry and
+        // releases its lock before the read returns.
+        val shield =
+            shield(beforeReadReturns = { read ->
+                if (read == 4) {
+                    finishSupplier.countDown()
+                    awaitNoSignal()
+                    missReturnedAtNanos.set(System.nanoTime())
+                }
+            })
+        val supplier =
+            Callable<Product?> {
+                supplierStarted.countDown()
+                check(finishSupplier.await(5, TimeUnit.SECONDS))
+                product
+            }
+        val holder = pool.submit<ReqShieldData<Product>> { shield.getAndSetReqShieldData(key, supplier, 10_000) }
+        assertTrue(supplierStarted.await(2, TimeUnit.SECONDS))
+
+        val waiterEndedAtNanos =
+            pool.submit<Long> {
+                shield.getAndSetReqShieldData(key, supplier, 10_000)
+                System.nanoTime()
+            }
+
+        val waitAfterMissMillis = (waiterEndedAtNanos.get(5, TimeUnit.SECONDS) - missReturnedAtNanos.get()) / 1_000_000
+        // The waiter looked up the signal before the read, so the release that the read missed ends the wait
+        assertTrue(waitAfterMissMillis < 25, "the waiter ended $waitAfterMissMillis ms after its read missed")
+        assertEquals(product, holder.get(2, TimeUnit.SECONDS).value)
+        assertEquals(5, cacheReads.get())
     }
 
     @Test
