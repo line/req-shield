@@ -78,7 +78,7 @@ class ReqShieldAspectIntegrationTest {
     fun cacheWritesShouldRunOnThePoolOwnedByTheAspectAndStopWithTheContext() {
         service.get("owned-pool")
 
-        await().atMost(Duration.ofSeconds(5)).until { cache.get("integration::owned-pool") != null }
+        await().atMost(Duration.ofSeconds(5)).until { cache.get("integration", "owned-pool") != null }
         assertTrue(cache.lastWriterThread!!.startsWith(OWNED_POOL_THREAD_PREFIX), cache.lastWriterThread)
 
         val ownedExecutor = context.getBean(ReqShieldAspect::class.java).ownedExecutor
@@ -96,7 +96,7 @@ class ReqShieldAspectIntegrationTest {
             userContext.getBean(TestService::class.java).get("user-pool")
             val userCache = userContext.getBean(InMemoryReqShieldCache::class.java)
 
-            await().atMost(Duration.ofSeconds(5)).until { userCache.get("integration::user-pool") != null }
+            await().atMost(Duration.ofSeconds(5)).until { userCache.get("integration", "user-pool") != null }
             assertEquals("user-pool", userCache.lastWriterThread)
             assertNull(userContext.getBean(ReqShieldAspect::class.java).ownedExecutor)
         }
@@ -121,7 +121,7 @@ class ReqShieldAspectIntegrationTest {
             otherContext.getBean(TestService::class.java).get("other-pool")
             val otherCache = otherContext.getBean(InMemoryReqShieldCache::class.java)
 
-            await().atMost(Duration.ofSeconds(5)).until { otherCache.get("integration::other-pool") != null }
+            await().atMost(Duration.ofSeconds(5)).until { otherCache.get("integration", "other-pool") != null }
             assertTrue(otherCache.lastWriterThread!!.startsWith(OWNED_POOL_THREAD_PREFIX), otherCache.lastWriterThread)
         }
         otherPool.shutdown()
@@ -154,10 +154,10 @@ class ReqShieldAspectIntegrationTest {
         val v1 = service.get("evict")
 
         // the cache is written asynchronously, so wait for it before evicting
-        await().atMost(Duration.ofSeconds(5)).until { cache.get("integration::evict") != null }
+        await().atMost(Duration.ofSeconds(5)).until { cache.get("integration", "evict") != null }
 
         service.evict("evict")
-        assertNull(cache.get("integration::evict"))
+        assertNull(cache.get("integration", "evict"))
 
         val v2 = service.get("evict")
 
@@ -202,23 +202,30 @@ class ReqShieldAspectIntegrationTest {
     }
 
     class InMemoryReqShieldCache : ReqShieldCache<String> {
-        private val store = ConcurrentHashMap<String, ReqShieldData<String>>()
+        private val store = ConcurrentHashMap<Pair<String, String>, ReqShieldData<String>>()
 
         /** Name of the thread that ran the most recent write, to tell which executor performed it. */
         @Volatile
         var lastWriterThread: String? = null
 
-        override fun get(key: String): ReqShieldData<String>? = store[key]
+        override fun get(
+            cacheName: String,
+            key: String,
+        ): ReqShieldData<String>? = store[cacheName to key]
 
         override fun put(
+            cacheName: String,
             key: String,
             value: ReqShieldData<String>,
             timeToLiveMillis: Long,
         ) {
             lastWriterThread = Thread.currentThread().name
-            store[key] = value
+            store[cacheName to key] = value
         }
 
-        override fun evict(key: String): Boolean? = store.remove(key) != null
+        override fun evict(
+            cacheName: String,
+            key: String,
+        ): Boolean? = store.remove(cacheName to key) != null
     }
 }

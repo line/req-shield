@@ -18,7 +18,7 @@ package com.linecorp.cse.reqshield.spring.webflux.aspect
 
 import com.linecorp.cse.reqshield.spring.webflux.annotation.ReqShieldCacheEvict
 import com.linecorp.cse.reqshield.spring.webflux.annotation.ReqShieldCacheable
-import com.linecorp.cse.reqshield.spring.webflux.cache.AsyncCache
+import com.linecorp.cse.reqshield.spring.webflux.cache.ReactiveReqShieldCache
 import com.linecorp.cse.reqshield.spring.webflux.config.LibAutoConfiguration
 import com.linecorp.cse.reqshield.support.model.ReqShieldData
 import org.awaitility.Awaitility.await
@@ -69,13 +69,13 @@ class ReqShieldAspectJdkProxyIntegrationTest {
         AnnotationConfigApplicationContext(LibAutoConfiguration::class.java, TwoLabelServicesConfig::class.java).use { twoBeans ->
             val alpha = twoBeans.getBean("alphaLabelService", LabelService::class.java)
             val beta = twoBeans.getBean("betaLabelService", LabelService::class.java)
-            val cache = twoBeans.getBean(InMemoryAsyncCache::class.java)
+            val cache = twoBeans.getBean(InMemoryReactiveReqShieldCache::class.java)
             assertTrue(Proxy.isProxyClass(alpha.javaClass) && Proxy.isProxyClass(beta.javaClass))
 
             assertEquals("alpha-1", alpha.label("1").block())
-            await().atMost(Duration.ofSeconds(5)).until { cache.get("alpha::1").block() != null }
+            await().atMost(Duration.ofSeconds(5)).until { cache.get("alpha", "1").block() != null }
             assertEquals("beta-1", beta.label("1").block())
-            await().atMost(Duration.ofSeconds(5)).until { cache.get("beta::1").block() != null }
+            await().atMost(Duration.ofSeconds(5)).until { cache.get("beta", "1").block() != null }
 
             // Both entries are now hits, and each bean still reads its own
             assertEquals("alpha-1", alpha.label("1").block())
@@ -95,24 +95,24 @@ class ReqShieldAspectJdkProxyIntegrationTest {
         AnnotationConfigApplicationContext(LibAutoConfiguration::class.java, TwoLabelServicesConfig::class.java).use { twoBeans ->
             val alpha = twoBeans.getBean("alphaLabelService", LabelService::class.java)
             val beta = twoBeans.getBean("betaLabelService", LabelService::class.java)
-            val cache = twoBeans.getBean(InMemoryAsyncCache::class.java) as InMemoryAsyncCache<String>
-            cache.put("alpha::1", ReqShieldData("alpha-1", 10_000), 10_000).block()
-            cache.put("beta::1", ReqShieldData("beta-1", 10_000), 10_000).block()
+            val cache = twoBeans.getBean(InMemoryReactiveReqShieldCache::class.java) as InMemoryReactiveReqShieldCache<String>
+            cache.put("alpha", "1", ReqShieldData("alpha-1", 10_000), 10_000).block()
+            cache.put("beta", "1", ReqShieldData("beta-1", 10_000), 10_000).block()
 
             // Alpha resolves its eviction first, so beta must not reuse what alpha resolved
             alpha.forget("1").block()
-            assertNull(cache.get("alpha::1").block())
-            assertNotNull(cache.get("beta::1").block())
+            assertNull(cache.get("alpha", "1").block())
+            assertNotNull(cache.get("beta", "1").block())
 
             beta.forget("1").block()
-            assertNull(cache.get("beta::1").block())
+            assertNull(cache.get("beta", "1").block())
         }
     }
 
     @Configuration
     open class TwoLabelServicesConfig {
         @Bean
-        open fun asyncCache(): AsyncCache<String> = InMemoryAsyncCache()
+        open fun reqShieldCache(): ReactiveReqShieldCache<String> = InMemoryReactiveReqShieldCache()
 
         @Bean
         open fun alphaLabelService(): LabelService = AlphaLabelService()
@@ -146,7 +146,7 @@ class ReqShieldAspectJdkProxyIntegrationTest {
     @Configuration
     open class TestConfig {
         @Bean
-        open fun asyncCache(): AsyncCache<String> = InMemoryAsyncCache()
+        open fun reqShieldCache(): ReactiveReqShieldCache<String> = InMemoryReactiveReqShieldCache()
 
         @Bean
         open fun productNameService(): ProductNameService = ProductNameServiceImpl()

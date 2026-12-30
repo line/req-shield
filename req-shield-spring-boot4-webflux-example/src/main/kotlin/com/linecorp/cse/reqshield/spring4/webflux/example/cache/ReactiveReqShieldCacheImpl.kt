@@ -16,8 +16,8 @@
 
 package com.linecorp.cse.reqshield.spring4.webflux.example.cache
 
-import com.linecorp.cse.reqshield.spring.webflux.cache.AsyncCache
 import com.linecorp.cse.reqshield.spring.webflux.cache.GlobalLockSupport
+import com.linecorp.cse.reqshield.spring.webflux.cache.ReactiveReqShieldCache
 import com.linecorp.cse.reqshield.support.model.ReqShieldData
 import org.springframework.data.redis.core.ReactiveRedisOperations
 import org.springframework.data.redis.core.script.RedisScript
@@ -31,21 +31,29 @@ import java.time.Duration
  */
 private const val UNLOCK_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
 
+/** Stores each entry under the Redis key `"{cacheName}::{key}"`. */
 @Service
-class AsyncCacheImpl<T>(
+class ReactiveReqShieldCacheImpl<T>(
     private val redisOperations: ReactiveRedisOperations<String, ReqShieldData<T>>,
     private val redisOperationsForGlobalLock: ReactiveRedisOperations<String, String>,
-) : AsyncCache<T>,
+) : ReactiveReqShieldCache<T>,
     GlobalLockSupport {
-    override fun get(key: String): Mono<ReqShieldData<T>?> = redisOperations.opsForValue()[key]
+    override fun get(
+        cacheName: String,
+        key: String,
+    ): Mono<ReqShieldData<T>?> = redisOperations.opsForValue()[redisKeyOf(cacheName, key)]
 
     override fun put(
+        cacheName: String,
         key: String,
         value: ReqShieldData<T>,
         timeToLiveMillis: Long,
-    ): Mono<Boolean> = redisOperations.opsForValue().set(key, value, Duration.ofMillis(timeToLiveMillis))
+    ): Mono<Boolean> = redisOperations.opsForValue().set(redisKeyOf(cacheName, key), value, Duration.ofMillis(timeToLiveMillis))
 
-    override fun evict(key: String): Mono<Boolean> = redisOperations.opsForValue().delete(key)
+    override fun evict(
+        cacheName: String,
+        key: String,
+    ): Mono<Boolean> = redisOperations.opsForValue().delete(redisKeyOf(cacheName, key))
 
     override fun globalLock(
         lockKey: String,
@@ -62,4 +70,15 @@ class AsyncCacheImpl<T>(
             .next()
             .map { it == 1L }
             .defaultIfEmpty(false)
+
+    companion object {
+        /**
+         * The Redis key of an entry: `{cacheName}::{key}`, the layout of `RedisCacheManager`. Versions before 1.4.0 gave
+         * the cache bean this key, so the entries that they wrote stay readable.
+         */
+        private fun redisKeyOf(
+            cacheName: String,
+            key: String,
+        ) = "$cacheName::$key"
+    }
 }

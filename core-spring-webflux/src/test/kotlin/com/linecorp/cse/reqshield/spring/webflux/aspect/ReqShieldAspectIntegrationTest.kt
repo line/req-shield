@@ -18,7 +18,7 @@ package com.linecorp.cse.reqshield.spring.webflux.aspect
 
 import com.linecorp.cse.reqshield.spring.webflux.annotation.ReqShieldCacheEvict
 import com.linecorp.cse.reqshield.spring.webflux.annotation.ReqShieldCacheable
-import com.linecorp.cse.reqshield.spring.webflux.cache.AsyncCache
+import com.linecorp.cse.reqshield.spring.webflux.cache.ReactiveReqShieldCache
 import com.linecorp.cse.reqshield.spring.webflux.config.LibAutoConfiguration
 import com.linecorp.cse.reqshield.support.model.ReqShieldData
 import com.linecorp.cse.reqshield.support.spring.withNamedBean
@@ -56,12 +56,10 @@ class ReqShieldAspectIntegrationTest {
     private lateinit var service: TestService
 
     @Autowired
-    private lateinit var asyncCache: AsyncCache<String>
+    private lateinit var reqShieldCache: ReactiveReqShieldCache<String>
 
     @Autowired
     private lateinit var applicationContext: ApplicationContext
-
-    private fun cacheKey(key: String) = "$INTEGRATION_CACHE_NAME::$key"
 
     /** ReqShield writes the cache asynchronously, so a test that needs the entry has to wait for it. */
     private fun awaitCachePut(
@@ -70,7 +68,7 @@ class ReqShieldAspectIntegrationTest {
     ): Boolean {
         val start = System.currentTimeMillis()
         while (System.currentTimeMillis() - start < timeoutMillis) {
-            if (asyncCache.get(key).block() != null) {
+            if (reqShieldCache.get(INTEGRATION_CACHE_NAME, key).block() != null) {
                 return true
             }
             Thread.sleep(10)
@@ -99,7 +97,7 @@ class ReqShieldAspectIntegrationTest {
     fun shouldEvictAndRecompute() {
         val key = "evict-${System.nanoTime()}"
         val v1 = service.get(key).block()
-        assertTrue(awaitCachePut(cacheKey(key)), "Timed out waiting for cache put for key=${cacheKey(key)}")
+        assertTrue(awaitCachePut(key), "Timed out waiting for cache put for key=$key")
 
         val evicted = service.evict(key).block()
         val v2 = service.get(key).block()
@@ -113,24 +111,24 @@ class ReqShieldAspectIntegrationTest {
     @Test
     fun shouldEvictAfterAMethodThatCompletesEmpty() {
         val key = "evict-void-${System.nanoTime()}"
-        asyncCache.put(cacheKey(key), ReqShieldData("cached", 10_000), 10_000).block()
+        reqShieldCache.put(INTEGRATION_CACHE_NAME, key, ReqShieldData("cached", 10_000), 10_000).block()
 
         StepVerifier
             .create(service.evictWithoutResult(key))
             .verifyComplete()
 
         assertEquals(1, service.getEmptyEvictCount(), "The annotated method must still run")
-        assertNull(asyncCache.get(cacheKey(key)).block(), "An empty completion is a success, so it evicts")
+        assertNull(reqShieldCache.get(INTEGRATION_CACHE_NAME, key).block(), "An empty completion is a success, so it evicts")
     }
 
     @Test
     fun shouldNotEvictWhenTheAnnotatedMethodFails() {
         val key = "evict-fail-${System.nanoTime()}"
-        asyncCache.put(cacheKey(key), ReqShieldData("cached", 10_000), 10_000).block()
+        reqShieldCache.put(INTEGRATION_CACHE_NAME, key, ReqShieldData("cached", 10_000), 10_000).block()
 
         assertThrows<IllegalStateException> { service.evictFailing(key).block() }
 
-        assertNotNull(asyncCache.get(cacheKey(key)).block(), "A failed method must leave the cache untouched")
+        assertNotNull(reqShieldCache.get(INTEGRATION_CACHE_NAME, key).block(), "A failed method must leave the cache untouched")
     }
 
     @Test
@@ -160,8 +158,8 @@ class ReqShieldAspectIntegrationTest {
         val key = "default-scheduler-${System.nanoTime()}"
         service.get(key).block()
 
-        assertTrue(awaitCachePut(cacheKey(key)))
-        assertTrue((asyncCache as InMemoryAsyncCache).lastWriterThread!!.startsWith("boundedElastic-"))
+        assertTrue(awaitCachePut(key))
+        assertTrue((reqShieldCache as InMemoryReactiveReqShieldCache<*>).lastWriterThread!!.startsWith("boundedElastic-"))
     }
 
     @Test
@@ -170,9 +168,9 @@ class ReqShieldAspectIntegrationTest {
         withNamedBean("reqShieldScheduler", userScheduler, *CONFIGURATIONS) { userContext ->
             val key = "user-scheduler-${System.nanoTime()}"
             userContext.getBean(TestService::class.java).get(key).block()
-            val userCache = userContext.getBean(InMemoryAsyncCache::class.java)
+            val userCache = userContext.getBean(InMemoryReactiveReqShieldCache::class.java)
 
-            await().atMost(Duration.ofSeconds(5)).until { userCache.get(cacheKey(key)).block() != null }
+            await().atMost(Duration.ofSeconds(5)).until { userCache.get(INTEGRATION_CACHE_NAME, key).block() != null }
             assertTrue(userCache.lastWriterThread!!.startsWith("user-scheduler"))
         }
         // The scheduler belongs to the application, so the library must leave it running
@@ -196,9 +194,9 @@ class ReqShieldAspectIntegrationTest {
         withNamedBean("otherScheduler", otherScheduler, *CONFIGURATIONS) { otherContext ->
             val key = "other-scheduler-${System.nanoTime()}"
             otherContext.getBean(TestService::class.java).get(key).block()
-            val otherCache = otherContext.getBean(InMemoryAsyncCache::class.java)
+            val otherCache = otherContext.getBean(InMemoryReactiveReqShieldCache::class.java)
 
-            await().atMost(Duration.ofSeconds(5)).until { otherCache.get(cacheKey(key)).block() != null }
+            await().atMost(Duration.ofSeconds(5)).until { otherCache.get(INTEGRATION_CACHE_NAME, key).block() != null }
             assertTrue(otherCache.lastWriterThread!!.startsWith("boundedElastic-"))
         }
         otherScheduler.dispose()
@@ -207,7 +205,7 @@ class ReqShieldAspectIntegrationTest {
     @Configuration
     open class TestConfig {
         @Bean
-        open fun asyncCache(): AsyncCache<String> = InMemoryAsyncCache()
+        open fun reqShieldCache(): ReactiveReqShieldCache<String> = InMemoryReactiveReqShieldCache()
 
         @Bean
         open fun service(): TestService = TestService()
@@ -259,7 +257,7 @@ class ReqShieldAspectWithoutGlobalLockSupportTest {
         val exception = assertThrows<IllegalArgumentException> { service.getWithGlobalLock("key").block() }
 
         assertTrue(
-            exception.message!!.contains("requires the AsyncCache bean to implement GlobalLockSupport"),
+            exception.message!!.contains("requires the ReactiveReqShieldCache bean to implement GlobalLockSupport"),
             "Unexpected message: ${exception.message}",
         )
         assertEquals(0, service.getCallCount(), "The backend must not be called")
@@ -268,7 +266,7 @@ class ReqShieldAspectWithoutGlobalLockSupportTest {
     @Configuration
     open class TestConfig {
         @Bean
-        open fun asyncCache(): AsyncCache<String> = LocalOnlyAsyncCache()
+        open fun reqShieldCache(): ReactiveReqShieldCache<String> = LocalOnlyReactiveReqShieldCache()
 
         @Bean
         open fun service(): TestService = TestService()

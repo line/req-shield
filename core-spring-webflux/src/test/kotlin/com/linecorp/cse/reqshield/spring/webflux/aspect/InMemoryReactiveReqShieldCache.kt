@@ -16,8 +16,8 @@
 
 package com.linecorp.cse.reqshield.spring.webflux.aspect
 
-import com.linecorp.cse.reqshield.spring.webflux.cache.AsyncCache
 import com.linecorp.cse.reqshield.spring.webflux.cache.GlobalLockSupport
+import com.linecorp.cse.reqshield.spring.webflux.cache.ReactiveReqShieldCache
 import com.linecorp.cse.reqshield.support.model.ReqShieldData
 import reactor.core.publisher.Mono
 import java.util.concurrent.ConcurrentHashMap
@@ -26,27 +26,31 @@ import java.util.concurrent.ConcurrentHashMap
  * In-memory stand-in for a distributed cache, with the same token semantics a Redis
  * implementation has: `SET NX PX` on lock and compare-and-delete on unlock.
  */
-class InMemoryAsyncCache<T> :
-    AsyncCache<T>,
+class InMemoryReactiveReqShieldCache<T> :
+    ReactiveReqShieldCache<T>,
     GlobalLockSupport {
     private data class Entry<T>(val data: ReqShieldData<T>, val expiresAt: Long)
 
     private data class Lock(val token: String, val expiresAt: Long)
 
-    private val store = ConcurrentHashMap<String, Entry<T>>()
+    private val store = ConcurrentHashMap<Pair<String, String>, Entry<T>>()
     private val locks = ConcurrentHashMap<String, Lock>()
 
     /** Name of the thread that ran the most recent write, to tell which scheduler performed it. */
     @Volatile
     var lastWriterThread: String? = null
 
-    override fun get(key: String): Mono<ReqShieldData<T>?> =
+    override fun get(
+        cacheName: String,
+        key: String,
+    ): Mono<ReqShieldData<T>?> =
         Mono.fromCallable {
             val now = System.currentTimeMillis()
-            store[key]?.let { e -> if (now <= e.expiresAt) e.data else null }
+            store[cacheName to key]?.let { e -> if (now <= e.expiresAt) e.data else null }
         }
 
     override fun put(
+        cacheName: String,
         key: String,
         value: ReqShieldData<T>,
         timeToLiveMillis: Long,
@@ -54,11 +58,14 @@ class InMemoryAsyncCache<T> :
         Mono.fromCallable {
             lastWriterThread = Thread.currentThread().name
             val expiresAt = System.currentTimeMillis() + timeToLiveMillis
-            store[key] = Entry(value, expiresAt)
+            store[cacheName to key] = Entry(value, expiresAt)
             true
         }
 
-    override fun evict(key: String): Mono<Boolean> = Mono.fromCallable { store.remove(key) != null }
+    override fun evict(
+        cacheName: String,
+        key: String,
+    ): Mono<Boolean> = Mono.fromCallable { store.remove(cacheName to key) != null }
 
     override fun globalLock(
         lockKey: String,

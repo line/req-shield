@@ -17,7 +17,7 @@
 package com.linecorp.cse.reqshield.spring4.webflux.kotlin.coroutine.example
 
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.annotation.ReqShieldCacheEvict
-import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.AsyncCache
+import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.CoroutineReqShieldCache
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.GlobalLockSupport
 import com.linecorp.cse.reqshield.spring4.webflux.kotlin.coroutine.example.dto.Product
 import com.linecorp.cse.reqshield.spring4.webflux.kotlin.coroutine.example.service.SampleService
@@ -41,7 +41,10 @@ import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.context.annotation.Bean
 import org.springframework.data.redis.core.ReactiveRedisOperations
 import org.springframework.data.redis.core.getAndAwait
+import org.springframework.data.redis.core.hasKeyAndAwait
+import org.springframework.data.redis.core.setAndAwait
 import org.springframework.test.context.junit.jupiter.SpringExtension
+import java.time.Duration
 import java.util.*
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.assertFailsWith
@@ -59,16 +62,23 @@ class CacheAnnotationTest : AbstractRedisTest() {
     private lateinit var evictionTestService: EvictionTestService
 
     @Autowired
-    lateinit var asyncCache: AsyncCache<Product>
+    lateinit var reqShieldCache: CoroutineReqShieldCache<Product>
+
+    @Autowired
+    @Qualifier("redisOperations")
+    lateinit var redisOperations: ReactiveRedisOperations<String, ReqShieldData<Product>>
 
     @Autowired
     @Qualifier("redisOperationsForGlobalLock")
     lateinit var globalLockOperations: ReactiveRedisOperations<String, String>
 
-    private val lockSupport: GlobalLockSupport get() = asyncCache as GlobalLockSupport
+    private val lockSupport: GlobalLockSupport get() = reqShieldCache as GlobalLockSupport
 
-    /** The aspect namespaces every key with the cache name of the annotation. */
-    private fun cacheKeyOf(productId: String) = "product::product-$productId"
+    /** The key of the call for [productId], without the cache name. */
+    private fun keyOf(productId: String) = "product-$productId"
+
+    /** The key that ReqShield and its locks get: the cache name in front of the key of the call. */
+    private fun reqShieldKeyOf(productId: String) = "$PRODUCT_CACHE_NAME::${keyOf(productId)}"
 
     @BeforeEach
     fun `reset request count`() =
@@ -90,7 +100,7 @@ class CacheAnnotationTest : AbstractRedisTest() {
             delay(500)
 
             assertEquals(1, sampleService.getRequestCount())
-            assertNotNull(asyncCache.get(cacheKeyOf(testProductId)))
+            assertNotNull(reqShieldCache.get(PRODUCT_CACHE_NAME, keyOf(testProductId)))
         }
 
     @Test
@@ -123,7 +133,7 @@ class CacheAnnotationTest : AbstractRedisTest() {
             delay(500)
 
             assertEquals(1, sampleService.getRequestCount())
-            assertNotNull(asyncCache.get(cacheKeyOf(testProductId)))
+            assertNotNull(reqShieldCache.get(PRODUCT_CACHE_NAME, keyOf(testProductId)))
         }
 
     @Test
@@ -136,7 +146,7 @@ class CacheAnnotationTest : AbstractRedisTest() {
             val maxAttempts = 30
 
             var attempts = 0
-            while (asyncCache.get(cacheKeyOf(testProductId)) == null) {
+            while (reqShieldCache.get(PRODUCT_CACHE_NAME, keyOf(testProductId)) == null) {
                 if (attempts >= maxAttempts) {
                     break
                 }
@@ -144,13 +154,13 @@ class CacheAnnotationTest : AbstractRedisTest() {
                 delay(100)
             }
 
-            assertNotNull(asyncCache.get(cacheKeyOf(testProductId)))
+            assertNotNull(reqShieldCache.get(PRODUCT_CACHE_NAME, keyOf(testProductId)))
 
             // when
             sampleService.removeProduct(testProductId)
 
             var attemptsSecond = 0
-            while (asyncCache.get(cacheKeyOf(testProductId)) != null) {
+            while (reqShieldCache.get(PRODUCT_CACHE_NAME, keyOf(testProductId)) != null) {
                 if (attemptsSecond >= maxAttempts) {
                     break
                 }
@@ -158,7 +168,7 @@ class CacheAnnotationTest : AbstractRedisTest() {
                 delay(100)
             }
 
-            assertNull(asyncCache.get(cacheKeyOf(testProductId)))
+            assertNull(reqShieldCache.get(PRODUCT_CACHE_NAME, keyOf(testProductId)))
         }
 
     @Test
@@ -170,7 +180,7 @@ class CacheAnnotationTest : AbstractRedisTest() {
             val cacheWasPresentDuringMethod = evictionTestService.evictReturningValue(key)
 
             assertTrue(cacheWasPresentDuringMethod)
-            assertNull(asyncCache.get(evictionTestCacheKeyOf(key)))
+            assertNull(reqShieldCache.get(EVICTION_TEST_CACHE_NAME, key))
         }
 
     @Test
@@ -182,7 +192,7 @@ class CacheAnnotationTest : AbstractRedisTest() {
             val exception = assertFailsWith<IllegalStateException> { evictionTestService.evictFailing(key) }
 
             assertEquals("cacheWasPresent=true", exception.message)
-            assertNotNull(asyncCache.get(evictionTestCacheKeyOf(key)))
+            assertNotNull(reqShieldCache.get(EVICTION_TEST_CACHE_NAME, key))
         }
 
     @Test
@@ -195,7 +205,7 @@ class CacheAnnotationTest : AbstractRedisTest() {
             assertNull(evictionTestService.evictReturningNull(key, cacheWasPresentDuringMethod))
 
             assertTrue(cacheWasPresentDuringMethod.get())
-            assertNull(asyncCache.get(evictionTestCacheKeyOf(key)))
+            assertNull(reqShieldCache.get(EVICTION_TEST_CACHE_NAME, key))
         }
 
     @Test
@@ -203,10 +213,19 @@ class CacheAnnotationTest : AbstractRedisTest() {
         runBlocking {
             // given
             val testProductId: String = UUID.randomUUID().toString()
-            val lockKey = "$LOCK_KEY_PREFIX${cacheKeyOf(testProductId)}_CREATE"
+            val lockKey = "$LOCK_KEY_PREFIX${reqShieldKeyOf(testProductId)}_CREATE"
 
-            // when
-            sampleService.getProductForGlobalLock(testProductId)
+            // when the call runs (about 500 ms), the lock key must exist
+            val call = async { sampleService.getProductForGlobalLock(testProductId) }
+            var lockSeen = false
+            var polls = 0
+            while (!lockSeen && polls < 200) {
+                lockSeen = globalLockOperations.opsForValue().getAndAwait(lockKey) != null
+                polls++
+                if (!lockSeen) delay(10)
+            }
+            assertTrue(lockSeen, "The global lock key $lockKey was never seen while the call ran")
+            call.await()
 
             // then the background cache write releases the lock it owns
             var attempts = 0
@@ -233,29 +252,60 @@ class CacheAnnotationTest : AbstractRedisTest() {
             assertNull(globalLockOperations.opsForValue().getAndAwait(lockKey))
         }
 
+    @Test
+    fun `entry is stored under the raw Redis key cacheName and key joined by two colons`() =
+        runBlocking {
+            val testProductId: String = UUID.randomUUID().toString()
+
+            sampleService.getProduct(testProductId)
+
+            var attempts = 0
+            while (!redisOperations.hasKeyAndAwait(reqShieldKeyOf(testProductId)) && attempts < 30) {
+                attempts++
+                delay(100)
+            }
+            assertTrue(redisOperations.hasKeyAndAwait(reqShieldKeyOf(testProductId)))
+            assertFalse(redisOperations.hasKeyAndAwait(keyOf(testProductId)))
+        }
+
+    @Test
+    fun `entry written under the raw key cacheName and key joined by two colons is read`() =
+        runBlocking {
+            val testProductId: String = UUID.randomUUID().toString()
+            val legacyProduct = Product(testProductId, "legacy")
+            assertTrue(
+                redisOperations
+                    .opsForValue()
+                    .setAndAwait(reqShieldKeyOf(testProductId), ReqShieldData(legacyProduct, 60_000), Duration.ofMillis(60_000)),
+            )
+
+            val result = sampleService.getProduct(testProductId)
+
+            assertEquals(legacyProduct, result)
+            assertEquals(0, sampleService.getRequestCount())
+        }
+
     private suspend fun putEvictionTestEntry(key: String) {
         val product = Product(key, "product_$key")
-        assertTrue(asyncCache.put(evictionTestCacheKeyOf(key), ReqShieldData(product, 10_000), 10_000))
+        assertTrue(reqShieldCache.put(EVICTION_TEST_CACHE_NAME, key, ReqShieldData(product, 10_000), 10_000))
     }
-
-    private fun evictionTestCacheKeyOf(key: String) = "$EVICTION_TEST_CACHE_NAME::$key"
 }
 
 @TestConfiguration(proxyBeanMethods = false)
 class EvictionTestConfiguration {
     @Bean
-    fun evictionTestService(asyncCache: AsyncCache<Product>): EvictionTestService = EvictionTestService(asyncCache)
+    fun evictionTestService(reqShieldCache: CoroutineReqShieldCache<Product>): EvictionTestService = EvictionTestService(reqShieldCache)
 }
 
 open class EvictionTestService(
-    private val asyncCache: AsyncCache<Product>,
+    private val reqShieldCache: CoroutineReqShieldCache<Product>,
 ) {
     @ReqShieldCacheEvict(cacheName = EVICTION_TEST_CACHE_NAME, key = "#key")
-    open suspend fun evictReturningValue(key: String): Boolean = asyncCache.get(cacheKeyOf(key)) != null
+    open suspend fun evictReturningValue(key: String): Boolean = reqShieldCache.get(EVICTION_TEST_CACHE_NAME, key) != null
 
     @ReqShieldCacheEvict(cacheName = EVICTION_TEST_CACHE_NAME, key = "#key")
     open suspend fun evictFailing(key: String): Boolean {
-        val cacheWasPresent = asyncCache.get(cacheKeyOf(key)) != null
+        val cacheWasPresent = reqShieldCache.get(EVICTION_TEST_CACHE_NAME, key) != null
         throw IllegalStateException("cacheWasPresent=$cacheWasPresent")
     }
 
@@ -264,11 +314,11 @@ open class EvictionTestService(
         key: String,
         cacheWasPresent: AtomicBoolean,
     ): String? {
-        cacheWasPresent.set(asyncCache.get(cacheKeyOf(key)) != null)
+        cacheWasPresent.set(reqShieldCache.get(EVICTION_TEST_CACHE_NAME, key) != null)
         return null
     }
-
-    private fun cacheKeyOf(key: String) = "$EVICTION_TEST_CACHE_NAME::$key"
 }
 
 private const val EVICTION_TEST_CACHE_NAME = "eviction-order"
+
+private const val PRODUCT_CACHE_NAME = "product"

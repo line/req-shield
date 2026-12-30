@@ -17,8 +17,8 @@
 package com.linecorp.cse.reqshield.spring.webflux.aspect
 
 import com.linecorp.cse.reqshield.spring.webflux.annotation.ReqShieldCacheable
-import com.linecorp.cse.reqshield.spring.webflux.cache.AsyncCache
 import com.linecorp.cse.reqshield.spring.webflux.cache.GlobalLockSupport
+import com.linecorp.cse.reqshield.spring.webflux.cache.ReactiveReqShieldCache
 import com.linecorp.cse.reqshield.spring.webflux.cache.StoreScopeSupport
 import com.linecorp.cse.reqshield.spring.webflux.config.LibAutoConfiguration
 import com.linecorp.cse.reqshield.support.model.ReqShieldData
@@ -50,11 +50,11 @@ class ReqShieldAspectStoreScopeIntegrationTest {
     private lateinit var service: TenantService
 
     @Autowired
-    private lateinit var asyncCache: AsyncCache<String>
+    private lateinit var reqShieldCache: ReactiveReqShieldCache<String>
 
     @Test
     fun aRequestOfOneTenantShouldNotWaitForTheCreationOfAnotherTenant() {
-        val cache = asyncCache as TenantAsyncCache
+        val cache = reqShieldCache as TenantReqShieldCache
         val id = "p-${System.nanoTime()}"
         val finishA = CompletableFuture<String>()
         slowResults[id] = finishA
@@ -80,11 +80,11 @@ class ReqShieldAspectStoreScopeIntegrationTest {
     }
 
     /** One in-memory cache and lock store for each tenant. The tenant of a call is read from the Reactor Context. */
-    class TenantAsyncCache :
-        AsyncCache<String>,
+    class TenantReqShieldCache :
+        ReactiveReqShieldCache<String>,
         GlobalLockSupport,
         StoreScopeSupport {
-        private val stores = mapOf("A" to InMemoryAsyncCache<String>(), "B" to InMemoryAsyncCache<String>())
+        private val stores = mapOf("A" to InMemoryReactiveReqShieldCache<String>(), "B" to InMemoryReactiveReqShieldCache<String>())
         private val lockCalls = mapOf("A" to AtomicInteger(), "B" to AtomicInteger())
         private val values = mapOf("A" to mutableListOf<String?>(), "B" to mutableListOf())
 
@@ -93,25 +93,32 @@ class ReqShieldAspectStoreScopeIntegrationTest {
         /** The values that were written to the cache of [tenant], in order. */
         fun valuesOf(tenant: String): List<String?> = synchronized(values) { values.getValue(tenant).toList() }
 
-        private fun <R> inStore(action: (String, InMemoryAsyncCache<String>) -> Mono<R>): Mono<R> =
+        private fun <R> inStore(action: (String, InMemoryReactiveReqShieldCache<String>) -> Mono<R>): Mono<R> =
             Mono.deferContextual { context ->
                 val tenant = context.get<String>(TENANT)
                 action(tenant, stores.getValue(tenant))
             }
 
-        override fun get(key: String): Mono<ReqShieldData<String>?> = inStore { _, store -> store.get(key) }
+        override fun get(
+            cacheName: String,
+            key: String,
+        ): Mono<ReqShieldData<String>?> = inStore { _, store -> store.get(cacheName, key) }
 
         override fun put(
+            cacheName: String,
             key: String,
             value: ReqShieldData<String>,
             timeToLiveMillis: Long,
         ): Mono<Boolean> =
             inStore { tenant, store ->
                 synchronized(values) { values.getValue(tenant).add(value.value) }
-                store.put(key, value, timeToLiveMillis)
+                store.put(cacheName, key, value, timeToLiveMillis)
             }
 
-        override fun evict(key: String): Mono<Boolean> = inStore { _, store -> store.evict(key) }
+        override fun evict(
+            cacheName: String,
+            key: String,
+        ): Mono<Boolean> = inStore { _, store -> store.evict(cacheName, key) }
 
         override fun globalLock(
             lockKey: String,
@@ -134,7 +141,7 @@ class ReqShieldAspectStoreScopeIntegrationTest {
     @Configuration
     open class TenantConfig {
         @Bean
-        open fun asyncCache(): AsyncCache<String> = TenantAsyncCache()
+        open fun reqShieldCache(): ReactiveReqShieldCache<String> = TenantReqShieldCache()
 
         @Bean
         open fun tenantService(): TenantService = TenantService()

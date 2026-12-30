@@ -37,8 +37,10 @@ class KeyLocalLock(private val lockTimeoutMillis: Long) : KeyLock {
     /**
      * A text in front of each key of this lock. The lock map is shared in the JVM by key, so a lock that guards
      * something inside one ReqShield instance sets this to keep its entries apart from those of other instances.
+     * The default is not empty: with an empty text, a cache key that starts with the scope of an instance would
+     * reach the entries of that instance. No scope may be the start of another one.
      */
-    private var keyScope: String = ""
+    private var keyScope: String = "local:"
 
     internal constructor(lockTimeoutMillis: Long, keyScope: String) : this(lockTimeoutMillis) {
         this.keyScope = keyScope

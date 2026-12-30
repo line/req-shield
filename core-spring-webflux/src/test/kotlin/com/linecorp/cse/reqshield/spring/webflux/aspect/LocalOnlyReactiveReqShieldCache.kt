@@ -14,19 +14,15 @@
  *  under the License.
  */
 
-package com.linecorp.cse.reqshield.spring.webflux.cache
+package com.linecorp.cse.reqshield.spring.webflux.aspect
 
-import com.linecorp.cse.reqshield.support.model.ReqShieldData
-import reactor.core.publisher.Mono
+import com.linecorp.cse.reqshield.spring.webflux.cache.ReactiveReqShieldCache
 
-interface AsyncCache<T> {
-    fun get(key: String): Mono<ReqShieldData<T>?>
-
-    fun put(
-        key: String,
-        value: ReqShieldData<T>,
-        timeToLiveMillis: Long,
-    ): Mono<Boolean>
-
-    fun evict(key: String): Mono<Boolean>
-}
+/**
+ * A cache that deliberately does not implement
+ * [com.linecorp.cse.reqshield.spring.webflux.cache.GlobalLockSupport], so `isLocalLock = false`
+ * must be rejected.
+ */
+class LocalOnlyReactiveReqShieldCache<T>(
+    delegate: ReactiveReqShieldCache<T> = InMemoryReactiveReqShieldCache(),
+) : ReactiveReqShieldCache<T> by delegate

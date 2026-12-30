@@ -83,7 +83,7 @@ class ReqShieldAspectCacheKeyIntegrationTest {
         awaitEntries(1)
         service.document("tenant", "7")
 
-        assertEquals(setOf("doc::SimpleKey [tenant, 7]"), cache.keys())
+        assertEquals(setOf("doc" to "SimpleKey [tenant, 7]"), cache.keys())
         assertEquals(1, service.callCount())
     }
 
@@ -121,7 +121,7 @@ class ReqShieldAspectCacheKeyIntegrationTest {
         service.byFilter(Filter(1, 3))
         awaitEntries(2)
 
-        assertEquals(setOf("filter::Filter(tenant=1, id=2)", "filter::Filter(tenant=1, id=3)"), cache.keys())
+        assertEquals(setOf("filter" to "Filter(tenant=1, id=2)", "filter" to "Filter(tenant=1, id=3)"), cache.keys())
         assertEquals(2, service.callCount())
     }
 
@@ -132,7 +132,7 @@ class ReqShieldAspectCacheKeyIntegrationTest {
         awaitEntries(2)
 
         // Spring converts an enum by its name, not by its toString()
-        assertEquals(setOf("number::42", "color::RED"), cache.keys())
+        assertEquals(setOf("number" to "42", "color" to "RED"), cache.keys())
     }
 
     @Test
@@ -156,7 +156,7 @@ class ReqShieldAspectCacheKeyIntegrationTest {
         service.byGenerator("a, b")
         awaitEntries(1)
 
-        assertEquals(setOf("generated::generated-a, b"), cache.keys())
+        assertEquals(setOf("generated" to "generated-a, b"), cache.keys())
     }
 
     @Test
@@ -167,7 +167,7 @@ class ReqShieldAspectCacheKeyIntegrationTest {
 
         service.evictDocumentBySpelList("a,b", "c")
 
-        assertEquals(setOf("doc::[a, b\\,c]"), cache.keys())
+        assertEquals(setOf("doc" to "[a, b\\,c]"), cache.keys())
     }
 
     @Test
@@ -176,7 +176,7 @@ class ReqShieldAspectCacheKeyIntegrationTest {
         service.bySpelMap("a,b", "c")
         awaitEntries(2)
 
-        assertEquals(setOf("array::[a\\,b, c]", "map::{tenant=a\\,b, id=c}"), cache.keys())
+        assertEquals(setOf("array" to "[a\\,b, c]", "map" to "{tenant=a\\,b, id=c}"), cache.keys())
     }
 
     @Test
@@ -195,7 +195,7 @@ class ReqShieldAspectCacheKeyIntegrationTest {
 
         service.evictDocument("a, b", "c")
 
-        assertEquals(setOf("doc::SimpleKey [a, b\\, c]"), cache.keys())
+        assertEquals(setOf("doc" to "SimpleKey [a, b\\, c]"), cache.keys())
     }
 
     /** equals/hashCode are value based, but toString is the one of Object: "Aa" and "BB" give the same text. */
@@ -326,20 +326,28 @@ class ReqShieldAspectCacheKeyIntegrationTest {
     }
 
     class KeyCache : ReqShieldCache<String> {
-        private val store = ConcurrentHashMap<String, ReqShieldData<String>>()
+        private val store = ConcurrentHashMap<Pair<String, String>, ReqShieldData<String>>()
 
-        fun keys(): Set<String> = store.keys.toSet()
+        /** The (cacheName, key) pairs of the entries, as the aspect gave them apart. */
+        fun keys(): Set<Pair<String, String>> = store.keys.toSet()
 
-        override fun get(key: String): ReqShieldData<String>? = store[key]
+        override fun get(
+            cacheName: String,
+            key: String,
+        ): ReqShieldData<String>? = store[cacheName to key]
 
         override fun put(
+            cacheName: String,
             key: String,
             value: ReqShieldData<String>,
             timeToLiveMillis: Long,
         ) {
-            store[key] = value
+            store[cacheName to key] = value
         }
 
-        override fun evict(key: String): Boolean? = store.remove(key) != null
+        override fun evict(
+            cacheName: String,
+            key: String,
+        ): Boolean? = store.remove(cacheName to key) != null
     }
 }

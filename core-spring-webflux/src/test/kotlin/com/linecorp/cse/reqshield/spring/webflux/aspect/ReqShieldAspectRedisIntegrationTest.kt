@@ -18,8 +18,8 @@ package com.linecorp.cse.reqshield.spring.webflux.aspect
 
 import com.linecorp.cse.reqshield.spring.webflux.annotation.ReqShieldCacheEvict
 import com.linecorp.cse.reqshield.spring.webflux.annotation.ReqShieldCacheable
-import com.linecorp.cse.reqshield.spring.webflux.cache.AsyncCache
 import com.linecorp.cse.reqshield.spring.webflux.cache.GlobalLockSupport
+import com.linecorp.cse.reqshield.spring.webflux.cache.ReactiveReqShieldCache
 import com.linecorp.cse.reqshield.spring.webflux.config.LibAutoConfiguration
 import com.linecorp.cse.reqshield.support.redis.AbstractRedisTest
 import io.lettuce.core.RedisClient
@@ -51,7 +51,7 @@ class ReqShieldAspectRedisIntegrationTest : AbstractRedisTest() {
     private lateinit var service: TestService
 
     @Autowired
-    private lateinit var asyncCache: AsyncCache<String>
+    private lateinit var reqShieldCache: ReactiveReqShieldCache<String>
 
     @Autowired
     private lateinit var lockSupport: GlobalLockSupport
@@ -61,15 +61,13 @@ class ReqShieldAspectRedisIntegrationTest : AbstractRedisTest() {
         service.resetCounter()
     }
 
-    private fun cacheKey(key: String) = "$CACHE_NAME::$key"
-
     private fun awaitCachePut(
         key: String,
         timeoutMillis: Long = 2_000,
     ): Boolean {
         val start = System.currentTimeMillis()
         while (System.currentTimeMillis() - start < timeoutMillis) {
-            if (asyncCache.get(key).block() != null) {
+            if (reqShieldCache.get(CACHE_NAME, key).block() != null) {
                 return true
             }
             Thread.sleep(10)
@@ -123,7 +121,7 @@ class ReqShieldAspectRedisIntegrationTest : AbstractRedisTest() {
         val key = "evict-redis-${System.nanoTime()}" // Use unique key for test isolation
         val v1 = service.get(key).block()
         // ReqShield stores cache asynchronously; wait until the cache write is observed.
-        assertTrue(awaitCachePut(cacheKey(key)), "Timed out waiting for cache put for key=${cacheKey(key)}")
+        assertTrue(awaitCachePut(key), "Timed out waiting for cache put for key=$key")
         val evicted = service.evict(key).block()
         val v2 = service.get(key).block()
 
@@ -160,12 +158,12 @@ class ReqShieldAspectRedisIntegrationTest : AbstractRedisTest() {
         open fun redisConnection(redisClient: RedisClient): StatefulRedisConnection<String, String> = redisClient.connect()
 
         @Bean
-        open fun asyncCache(redisConnection: StatefulRedisConnection<String, String>): RedisAsyncCache {
+        open fun reqShieldCache(redisConnection: StatefulRedisConnection<String, String>): RedisReactiveReqShieldCache {
             val sync: RedisCommands<String, String> = redisConnection.sync()
             // Ensure clean DB state for tests running in CI
             runCatching { sync.flushdb() }
 
-            return RedisAsyncCache(sync, redisConnection.reactive())
+            return RedisReactiveReqShieldCache(sync, redisConnection.reactive())
         }
 
         @Bean

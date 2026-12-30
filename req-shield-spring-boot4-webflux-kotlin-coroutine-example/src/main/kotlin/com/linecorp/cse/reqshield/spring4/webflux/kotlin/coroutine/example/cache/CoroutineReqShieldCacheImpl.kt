@@ -16,7 +16,7 @@
 
 package com.linecorp.cse.reqshield.spring4.webflux.kotlin.coroutine.example.cache
 
-import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.AsyncCache
+import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.CoroutineReqShieldCache
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.GlobalLockSupport
 import com.linecorp.cse.reqshield.support.model.ReqShieldData
 import kotlinx.coroutines.reactive.awaitFirstOrNull
@@ -26,20 +26,27 @@ import org.springframework.stereotype.Service
 import java.time.Duration
 
 @Service
-class AsyncCacheImpl<T>(
+class CoroutineReqShieldCacheImpl<T>(
     private val redisOperations: ReactiveRedisOperations<String, ReqShieldData<T>>,
     private val redisOperationsForGlobalLock: ReactiveRedisOperations<String, String>,
-) : AsyncCache<T>,
+) : CoroutineReqShieldCache<T>,
     GlobalLockSupport {
-    override suspend fun get(key: String): ReqShieldData<T>? = redisOperations.opsForValue().getAndAwait(key)
+    override suspend fun get(
+        cacheName: String,
+        key: String,
+    ): ReqShieldData<T>? = redisOperations.opsForValue().getAndAwait(redisKeyOf(cacheName, key))
 
     override suspend fun put(
+        cacheName: String,
         key: String,
         value: ReqShieldData<T>,
         timeToLiveMillis: Long,
-    ): Boolean = redisOperations.opsForValue().setAndAwait(key, value, Duration.ofMillis(timeToLiveMillis))
+    ): Boolean = redisOperations.opsForValue().setAndAwait(redisKeyOf(cacheName, key), value, Duration.ofMillis(timeToLiveMillis))
 
-    override suspend fun evict(key: String): Boolean = redisOperations.opsForValue().deleteAndAwait(key)
+    override suspend fun evict(
+        cacheName: String,
+        key: String,
+    ): Boolean = redisOperations.opsForValue().deleteAndAwait(redisKeyOf(cacheName, key))
 
     /** `SET lockKey token NX PX ttl`: the stored token identifies the caller that owns the lock. */
     override suspend fun globalLock(
@@ -64,6 +71,15 @@ class AsyncCacheImpl<T>(
             .awaitFirstOrNull() == 1L
 
     companion object {
+        /**
+         * The Redis key of an entry: `{cacheName}::{key}`, the layout of `RedisCacheManager`. Versions before 1.4.0 gave
+         * the cache bean this key, so the entries that they wrote stay readable.
+         */
+        private fun redisKeyOf(
+            cacheName: String,
+            key: String,
+        ) = "$cacheName::$key"
+
         /** Returns the number of keys deleted: 1 when this caller still owned the lock, 0 otherwise. */
         private val UNLOCK_SCRIPT: RedisScript<Long> =
             RedisScript.of(

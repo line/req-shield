@@ -77,7 +77,7 @@ refresh dependencies with `./gradlew build --refresh-dependencies`.
 
 - Reactor 3.8 (the supported minimum) declares `Mono`'s type parameter non-null with JSpecify annotations, and the
   Kotlin compiler reports violations as errors by default. The Reactor-based API still uses nullable type arguments
-  such as `Mono<ReqShieldData<T>?>` (`AsyncCache.get`, `ReqShieldConfiguration.getCacheFunction`), so Kotlin code
+  such as `Mono<ReqShieldData<T>?>` (`ReactiveReqShieldCache.get`, `ReqShieldConfiguration.getCacheFunction`), so Kotlin code
   that implements or calls it fails to compile without a compiler option.
 - Until the API changes, compile such Kotlin code with `-Xjspecify-annotations=warn`, as the library's own Reactor
   modules and `req-shield-spring-boot4-webflux-example` do (see `reactorApiProjects` in the root build).
@@ -91,11 +91,37 @@ refresh dependencies with `./gradlew build --refresh-dependencies`.
 
 ### Cache key layout
 
-- The Spring adapters store every entry under `"{cacheName}::{key}"` (the same convention as Spring's `RedisCacheManager`).
-  `@ReqShieldCacheEvict` applies the same rule, so an evict with the same `cacheName` and the same key source always
-  targets the entry written by `@ReqShieldCacheable`.
-- Lock keys are derived from that namespaced key and prefixed with `reqshield:lock:`, so two caches that happen to use the
-  same raw key never share a lock or an entry.
+- The Spring adapters give the cache bean the `cacheName` of the annotation and the key of the call as two arguments:
+  `get(cacheName, key)`, `put(cacheName, key, value, timeToLiveMillis)` and `evict(cacheName, key)`. The key holds no
+  cache name. So an implementation can pick a cache by its name, for example with `CacheManager.getCache(cacheName)` of
+  a `CaffeineCacheManager`.
+- `getCache` returns `null` for an unknown name if the manager has a fixed set of names. Throw an exception in that
+  case. If `get` returns no entry and `put` writes nothing instead, the cache is off and every request can call the
+  supplier. No error shows it, because `ReqShield` ignores a `false` from `put`.
+- The cache bean implements `ReqShieldCache` (`core-spring`), `ReactiveReqShieldCache` (`core-spring-webflux`) or
+  `CoroutineReqShieldCache` (`core-spring-webflux-kotlin-coroutine`).
+- The implementation decides how a name and a key make an entry. Keep the entries of two cache names apart, also
+  when they use the same key: an implementation that drops `cacheName` gives `product` and `order` one entry for the
+  key `1`.
+- Versions before 1.4.0 gave the cache bean the key `"{cacheName}::{key}"` (the convention of Spring's
+  `RedisCacheManager`). To keep reading the entries that those versions wrote, join the two the same way, as the
+  Redis implementations of the example modules do. With this layout, do not use `::` in a cache name: the name `a`
+  with the key `b::c` and the name `a::b` with the key `c` both give `a::b::c`.
+- An entry must expire in the store. `ReqShield` returns any entry that `get` finds, also one older than its
+  `timeToLiveMillis`: the age of an entry only starts a refresh in the background (see `decisionForUpdate`).
+  A Spring `Cache`, for example of a `CaffeineCacheManager`, has no TTL for each entry and ignores
+  `timeToLiveMillis`. For such a cache, set the expiry of the cache (`expireAfterWrite`) to the longest
+  `timeToLiveMillis` of the annotations that use that cache name, and limit its size (`maximumSize`). A longer expiry
+  returns entries after their TTL. If the TTLs differ, use one cache name for each TTL, or treat an entry older than
+  its `timeToLiveMillis` as absent in `get`.
+- `@ReqShieldCacheEvict` gives the cache the same name and key as `@ReqShieldCacheable`, so an evict with the same
+  `cacheName` and the same key source always targets the entry written by `@ReqShieldCacheable`.
+- `ReqShield` still gets `"{cacheName}::{key}"`, and its lock keys are derived from it (`reqshield:lock:` in front,
+  the lock type after). So two caches that happen to use the same raw key never share a lock.
+- **Upgrading from versions before 1.4.0:** each method of the cache interface takes `cacheName` as its first argument,
+  and the WebFlux and coroutine interfaces, both named `AsyncCache` before, are now `ReactiveReqShieldCache` and
+  `CoroutineReqShieldCache`. Rename the interface, add the argument, and join `"$cacheName::$key"` where the old
+  implementation used the key as is.
 - If you call `ReqShield` directly (core / core-reactor / core-kotlin-coroutine), the key you pass is used as is.
 - `key` comes from one of three sources:
     - **Method arguments** (neither `key` nor `keyGenerator` is set), in the layout of Spring's `SimpleKeyGenerator`:
@@ -153,9 +179,10 @@ refresh dependencies with `./gradlew build --refresh-dependencies`.
   command reaches the store before the lock command, the lock still stays until its timeout ends.
 - The example modules contain working implementations for `RedisTemplate`, `ReactiveRedisTemplate` and the coroutine
   extensions.
-- A global lock also uses the local lock map of the JVM (see "Local lock map size"). Its entries have the cache key
-  with the prefix `creation-front:` (the request that asks the lock store for a creation lock) or `refresh-attempt:`
-  (the last request that asked for a refresh lock), and the number of the `ReqShield` instance in front of that.
+- A global lock also uses the local lock map of the JVM (see "Local lock map size"). Its entries have the key passed
+  to `ReqShield` (`{cacheName}::{key}` in the Spring adapters) with the prefix `creation-front:` (the request that asks
+  the lock store for a creation lock) or `refresh-attempt:` (the last request that asked for a refresh lock), and the
+  number of the `ReqShield` instance in front of that.
   `req-shield.lock.max-entries` applies to them. Once the map is full, each request for a new key asks the lock store
   itself, as in versions before this change.
 - These entries belong to one `ReqShield` instance. Two instances that use the same key with a global lock or a

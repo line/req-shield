@@ -18,20 +18,26 @@ package com.linecorp.cse.reqshield.spring4.mvc.example.service
 
 import com.linecorp.cse.reqshield.spring.cache.ReqShieldCache
 import com.linecorp.cse.reqshield.support.model.Product
+import com.linecorp.cse.reqshield.support.model.ReqShieldData
 import com.linecorp.cse.reqshield.support.redis.AbstractRedisTest
 import org.awaitility.Awaitility.await
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.data.redis.core.RedisTemplate
 import org.springframework.test.context.junit.jupiter.SpringExtension
+import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import com.linecorp.cse.reqshield.spring4.mvc.example.dto.Product as ExampleProduct
 
 @SpringBootTest
 @ExtendWith(SpringExtension::class)
@@ -41,6 +47,9 @@ class CacheAnnotationTest : AbstractRedisTest() {
 
     @Autowired
     private lateinit var reqShieldCache: ReqShieldCache<Product>
+
+    @Autowired
+    private lateinit var redisTemplate: RedisTemplate<String, ReqShieldData<ExampleProduct>>
 
     @BeforeEach
     fun `reset request count`() {
@@ -64,7 +73,7 @@ class CacheAnnotationTest : AbstractRedisTest() {
 
         await().atMost(5, TimeUnit.SECONDS).untilAsserted {
             assertEquals(1, sampleService.getRequestCount())
-            assertNotNull(reqShieldCache.get("product::product-$testProductId"))
+            assertNotNull(reqShieldCache.get("product", "product-$testProductId"))
         }
     }
 
@@ -85,7 +94,7 @@ class CacheAnnotationTest : AbstractRedisTest() {
 
         await().atMost(5, TimeUnit.SECONDS).untilAsserted {
             assertEquals(100, sampleService.getRequestCount())
-            assertNotNull(reqShieldCache.get("productOnlyUpdateCache::product-$testProductId"))
+            assertNotNull(reqShieldCache.get("productOnlyUpdateCache", "product-$testProductId"))
         }
     }
 
@@ -108,7 +117,7 @@ class CacheAnnotationTest : AbstractRedisTest() {
 
         await().atMost(5, TimeUnit.SECONDS).untilAsserted {
             assertEquals(1, sampleService.getRequestCount())
-            assertNotNull(reqShieldCache.get("product::product-$testProductId"))
+            assertNotNull(reqShieldCache.get("product", "product-$testProductId"))
         }
     }
 
@@ -119,19 +128,47 @@ class CacheAnnotationTest : AbstractRedisTest() {
         sampleService.getProduct(testProductId)
 
         await().atMost(5, TimeUnit.SECONDS).until {
-            runCatching { reqShieldCache.get("product::product-$testProductId") != null }.getOrDefault(false)
+            runCatching { reqShieldCache.get("product", "product-$testProductId") != null }.getOrDefault(false)
         }
 
-        assertNotNull(reqShieldCache.get("product::product-$testProductId"))
+        assertNotNull(reqShieldCache.get("product", "product-$testProductId"))
 
         // when
         sampleService.removeProduct(testProductId)
 
         // then
         await().atMost(5, TimeUnit.SECONDS).until {
-            runCatching { reqShieldCache.get("product::product-$testProductId") == null }.getOrDefault(false)
+            runCatching { reqShieldCache.get("product", "product-$testProductId") == null }.getOrDefault(false)
         }
 
-        assertNull(reqShieldCache.get("product::product-$testProductId"))
+        assertNull(reqShieldCache.get("product", "product-$testProductId"))
+    }
+
+    @Test
+    fun `ReqShieldCacheable test - entry is stored under the raw Redis key cacheName and key joined by two colons`() {
+        val testProductId: String = UUID.randomUUID().toString()
+
+        sampleService.getProduct(testProductId)
+
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted {
+            assertTrue(redisTemplate.hasKey("product::product-$testProductId"))
+        }
+        assertFalse(redisTemplate.hasKey("product-$testProductId"))
+    }
+
+    @Test
+    fun `ReqShieldCacheable test - entry written under the raw key cacheName and key joined by two colons is read`() {
+        val testProductId: String = UUID.randomUUID().toString()
+        val legacyProduct = ExampleProduct(testProductId, "legacy")
+        redisTemplate.opsForValue().set(
+            "product::product-$testProductId",
+            ReqShieldData(legacyProduct, 60_000),
+            Duration.ofMillis(60_000),
+        )
+
+        val result = sampleService.getProduct(testProductId)
+
+        assertEquals(legacyProduct, result)
+        assertEquals(0, sampleService.getRequestCount())
     }
 }

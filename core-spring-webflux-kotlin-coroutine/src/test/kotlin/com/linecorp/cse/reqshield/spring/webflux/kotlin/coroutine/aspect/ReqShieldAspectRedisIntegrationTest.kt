@@ -18,7 +18,7 @@ package com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.aspect
 
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.annotation.ReqShieldCacheEvict
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.annotation.ReqShieldCacheable
-import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.AsyncCache
+import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.CoroutineReqShieldCache
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.GlobalLockSupport
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.config.LibAutoConfiguration
 import com.linecorp.cse.reqshield.support.model.ReqShieldData
@@ -55,22 +55,19 @@ class ReqShieldAspectRedisIntegrationTest : AbstractRedisTest() {
     private lateinit var service: TestService
 
     @Autowired
-    private lateinit var asyncCache: AsyncCache<String>
+    private lateinit var reqShieldCache: CoroutineReqShieldCache<String>
 
     @BeforeEach
     fun resetCounter() {
         service.resetCounter()
     }
 
-    /** The aspect namespaces every key with the cache name of the annotation. */
-    private fun cacheKeyOf(key: String) = "$CACHE_NAME::$key"
-
     private suspend fun awaitCachePut(
         key: String,
         timeoutMillis: Long = 2_000,
     ): Boolean =
         withTimeoutOrNull(timeoutMillis) {
-            while (asyncCache.get(cacheKeyOf(key)) == null) {
+            while (reqShieldCache.get(CACHE_NAME, key) == null) {
                 delay(10)
             }
             true
@@ -122,13 +119,13 @@ class ReqShieldAspectRedisIntegrationTest : AbstractRedisTest() {
             val v2 = service.get(key)
             assertTrue(evicted, "Eviction should return true")
             assertTrue(v1 != v2, "Values should differ after eviction: v1=$v1, v2=$v2")
-            assertNull(asyncCache.get(key), "The bare key must never hold an entry")
+            assertNull(reqShieldCache.get(CACHE_NAME, "$CACHE_NAME::$key"), "The key must not carry the cache name")
         }
 
     @Test
     fun shouldReleaseTheGlobalLockOnlyForTheOwningToken() =
         runBlocking {
-            val lockSupport = asyncCache as GlobalLockSupport
+            val lockSupport = reqShieldCache as GlobalLockSupport
             val lockKey = "lock-token-${System.nanoTime()}"
 
             assertTrue(lockSupport.globalLock(lockKey, "owner", 10_000))
@@ -156,27 +153,40 @@ class ReqShieldAspectRedisIntegrationTest : AbstractRedisTest() {
         open fun redisConnection(redisClient: RedisClient): StatefulRedisConnection<String, String> = redisClient.connect()
 
         @Bean
-        open fun asyncCache(redisConnection: StatefulRedisConnection<String, String>): AsyncCache<String> {
+        open fun reqShieldCache(redisConnection: StatefulRedisConnection<String, String>): CoroutineReqShieldCache<String> {
             val sync: RedisCommands<String, String> = redisConnection.sync()
             // Ensure clean DB state for tests running in CI
             runCatching { sync.flushdb() }
 
+            // Joins the cache name and the key like versions before 1.4.0 stored them
+            fun redisKeyOf(
+                cacheName: String,
+                key: String,
+            ) = "$cacheName::$key"
+
             return object :
-                AsyncCache<String>,
+                CoroutineReqShieldCache<String>,
                 GlobalLockSupport {
-                override suspend fun get(key: String): ReqShieldData<String>? =
-                    sync.get(key)?.let { ReqShieldData(value = it, timeToLiveMillis = 10_000) }
+                override suspend fun get(
+                    cacheName: String,
+                    key: String,
+                ): ReqShieldData<String>? =
+                    sync.get(redisKeyOf(cacheName, key))?.let { ReqShieldData(value = it, timeToLiveMillis = 10_000) }
 
                 override suspend fun put(
+                    cacheName: String,
                     key: String,
                     value: ReqShieldData<String>,
                     timeToLiveMillis: Long,
                 ): Boolean {
-                    sync.psetex(key, timeToLiveMillis, value.value ?: "")
+                    sync.psetex(redisKeyOf(cacheName, key), timeToLiveMillis, value.value ?: "")
                     return true
                 }
 
-                override suspend fun evict(key: String): Boolean = sync.del(key) > 0
+                override suspend fun evict(
+                    cacheName: String,
+                    key: String,
+                ): Boolean = sync.del(redisKeyOf(cacheName, key)) > 0
 
                 override suspend fun globalLock(
                     lockKey: String,

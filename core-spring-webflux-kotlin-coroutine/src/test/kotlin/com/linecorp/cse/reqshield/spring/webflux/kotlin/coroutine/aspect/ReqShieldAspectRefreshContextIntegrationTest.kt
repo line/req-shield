@@ -17,7 +17,7 @@
 package com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.aspect
 
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.annotation.ReqShieldCacheable
-import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.AsyncCache
+import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.CoroutineReqShieldCache
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.config.LibAutoConfiguration
 import com.linecorp.cse.reqshield.support.model.ReqShieldData
 import kotlinx.coroutines.currentCoroutineContext
@@ -44,25 +44,25 @@ class ReqShieldAspectRefreshContextIntegrationTest {
     private lateinit var service: ContextService
 
     @Autowired
-    private lateinit var asyncCache: AsyncCache<String>
+    private lateinit var reqShieldCache: CoroutineReqShieldCache<String>
 
     @Test
     fun refreshOfAnAnnotatedMethodShouldSeeTheContextElementsOfTheCaller() =
         runBlocking {
-            val key = "profile::p-${System.nanoTime()}"
+            val id = "p-${System.nanoTime()}"
             val ttl = 10_000L
             // An entry that has used 90% of its TTL, so the next read starts a background refresh
             val stale = ReqShieldData("old", ReqShieldData.Status.NEW, System.currentTimeMillis() - (ttl * 0.9).toLong(), ttl)
-            asyncCache.put(key, stale, ttl)
+            reqShieldCache.put("profile", id, stale, ttl)
 
-            val returned = withContext(CallerIdentity("alice")) { service.profile(key.substringAfter("::")) }
+            val returned = withContext(CallerIdentity("alice")) { service.profile(id) }
 
             assertEquals("old", returned)
             // Without the caller's elements the refresh would store the profile of nobody
             withTimeout(5_000) {
-                while (asyncCache.get(key)?.value == "old") delay(5)
+                while (reqShieldCache.get("profile", id)?.value == "old") delay(5)
             }
-            assertEquals("profile-of-alice", asyncCache.get(key)?.value)
+            assertEquals("profile-of-alice", reqShieldCache.get("profile", id)?.value)
         }
 
     class CallerIdentity(
@@ -74,7 +74,7 @@ class ReqShieldAspectRefreshContextIntegrationTest {
     @Configuration
     open class ContextConfig {
         @Bean
-        open fun asyncCache(): AsyncCache<String> = InMemoryAsyncCache()
+        open fun reqShieldCache(): CoroutineReqShieldCache<String> = InMemoryCoroutineReqShieldCache()
 
         @Bean
         open fun contextService(): ContextService = ContextService()

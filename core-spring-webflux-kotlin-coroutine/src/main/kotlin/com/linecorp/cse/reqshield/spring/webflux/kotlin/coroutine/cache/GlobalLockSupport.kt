@@ -16,7 +16,7 @@
 
 package com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache
 
-/** Implement alongside [AsyncCache] to use `@ReqShieldCacheable(isLocalLock = false)`. */
+/** Implement alongside [CoroutineReqShieldCache] to use `@ReqShieldCacheable(isLocalLock = false)`. */
 interface GlobalLockSupport {
     /** Acquire lockKey for the caller identified by token (Redis: `SET lockKey token NX PX timeToLiveMillis`). */
     suspend fun globalLock(

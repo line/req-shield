@@ -18,7 +18,7 @@ package com.linecorp.cse.reqshield.spring.webflux.cache
 
 import reactor.core.publisher.Mono
 
-/** Implement alongside [AsyncCache] to use `@ReqShieldCacheable(isLocalLock = false)`. */
+/** Implement alongside [ReactiveReqShieldCache] to use `@ReqShieldCacheable(isLocalLock = false)`. */
 interface GlobalLockSupport {
     /** Acquire lockKey for the caller identified by token (Redis: `SET lockKey token NX PX timeToLiveMillis`). */
     fun globalLock(

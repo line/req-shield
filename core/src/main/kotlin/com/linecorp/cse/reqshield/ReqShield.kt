@@ -50,7 +50,7 @@ class ReqShield<T>(
      * map of the JVM, and without this text a request of one instance would wait for a request of another instance
      * that uses the same key for another cache or another lock store.
      */
-    private val instanceScope = "instance-${instanceSequence.incrementAndGet()}:"
+    internal val instanceScope = "instance-${instanceSequence.incrementAndGet()}:"
 
     /**
      * The creations that requests of this instance wait for. With a local lock the registry is the one of the JVM,

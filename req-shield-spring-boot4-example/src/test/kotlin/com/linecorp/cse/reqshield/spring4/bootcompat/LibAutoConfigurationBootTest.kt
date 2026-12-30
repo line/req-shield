@@ -96,24 +96,31 @@ class LibAutoConfigurationBootTest {
     }
 
     class InMemoryReqShieldCache : ReqShieldCache<String> {
-        private val store = ConcurrentHashMap<String, ReqShieldData<String>>()
+        private val store = ConcurrentHashMap<Pair<String, String>, ReqShieldData<String>>()
 
         /** Name of the thread that ran the most recent write, to tell which executor performed it. */
         @Volatile
         var lastWriterThread: String? = null
 
-        override fun get(key: String): ReqShieldData<String>? = store[key]
+        override fun get(
+            cacheName: String,
+            key: String,
+        ): ReqShieldData<String>? = store[cacheName to key]
 
         override fun put(
+            cacheName: String,
             key: String,
             value: ReqShieldData<String>,
             timeToLiveMillis: Long,
         ) {
             lastWriterThread = Thread.currentThread().name
-            store[key] = value
+            store[cacheName to key] = value
         }
 
-        override fun evict(key: String): Boolean = store.remove(key) != null
+        override fun evict(
+            cacheName: String,
+            key: String,
+        ): Boolean = store.remove(cacheName to key) != null
     }
 
     companion object {

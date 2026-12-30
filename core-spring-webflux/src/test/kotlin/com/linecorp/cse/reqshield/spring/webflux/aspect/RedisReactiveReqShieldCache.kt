@@ -16,8 +16,8 @@
 
 package com.linecorp.cse.reqshield.spring.webflux.aspect
 
-import com.linecorp.cse.reqshield.spring.webflux.cache.AsyncCache
 import com.linecorp.cse.reqshield.spring.webflux.cache.GlobalLockSupport
+import com.linecorp.cse.reqshield.spring.webflux.cache.ReactiveReqShieldCache
 import com.linecorp.cse.reqshield.support.model.ReqShieldData
 import io.lettuce.core.ScriptOutputType
 import io.lettuce.core.SetArgs
@@ -30,28 +30,36 @@ private const val UNLOCK_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then
 /**
  * Reference Redis implementation of the documented locking recipe: `SET NX PX` to acquire and a
  * compare-and-delete Lua script to release, so only the token holder can release the lock.
+ * Entries are stored under `"{cacheName}::{key}"`, the layout of versions before 1.4.0.
  */
-class RedisAsyncCache(
+class RedisReactiveReqShieldCache(
     private val sync: RedisCommands<String, String>,
     private val reactive: RedisReactiveCommands<String, String>,
-) : AsyncCache<String>,
+) : ReactiveReqShieldCache<String>,
     GlobalLockSupport {
-    override fun get(key: String): Mono<ReqShieldData<String>?> =
+    override fun get(
+        cacheName: String,
+        key: String,
+    ): Mono<ReqShieldData<String>?> =
         Mono.fromCallable {
-            sync.get(key)?.let { ReqShieldData(value = it, timeToLiveMillis = 10_000) }
+            sync.get(redisKey(cacheName, key))?.let { ReqShieldData(value = it, timeToLiveMillis = 10_000) }
         }
 
     override fun put(
+        cacheName: String,
         key: String,
         value: ReqShieldData<String>,
         timeToLiveMillis: Long,
     ): Mono<Boolean> =
         Mono.fromCallable {
-            sync.psetex(key, timeToLiveMillis, value.value ?: "")
+            sync.psetex(redisKey(cacheName, key), timeToLiveMillis, value.value ?: "")
             true
         }
 
-    override fun evict(key: String): Mono<Boolean> = Mono.fromCallable { sync.del(key) > 0 }
+    override fun evict(
+        cacheName: String,
+        key: String,
+    ): Mono<Boolean> = Mono.fromCallable { sync.del(redisKey(cacheName, key)) > 0 }
 
     override fun globalLock(
         lockKey: String,
@@ -72,4 +80,9 @@ class RedisAsyncCache(
             .next()
             .map { it == 1L }
             .defaultIfEmpty(false)
+
+    private fun redisKey(
+        cacheName: String,
+        key: String,
+    ) = "$cacheName::$key"
 }

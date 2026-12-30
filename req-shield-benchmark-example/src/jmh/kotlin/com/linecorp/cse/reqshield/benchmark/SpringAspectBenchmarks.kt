@@ -19,6 +19,8 @@ package com.linecorp.cse.reqshield.benchmark
 import com.linecorp.cse.reqshield.ReqShield
 import com.linecorp.cse.reqshield.config.ReqShieldConfiguration
 import com.linecorp.cse.reqshield.spring.cache.ReqShieldCache
+import com.linecorp.cse.reqshield.spring.webflux.cache.ReactiveReqShieldCache
+import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.CoroutineReqShieldCache
 import com.linecorp.cse.reqshield.support.model.ReqShieldData
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -56,14 +58,18 @@ import java.util.concurrent.atomic.AtomicInteger
 import com.linecorp.cse.reqshield.spring.annotation.ReqShieldCacheable as BlockingCacheable
 import com.linecorp.cse.reqshield.spring.config.LibAutoConfiguration as BlockingAutoConfiguration
 import com.linecorp.cse.reqshield.spring.webflux.annotation.ReqShieldCacheable as ReactiveCacheable
-import com.linecorp.cse.reqshield.spring.webflux.cache.AsyncCache as ReactiveAsyncCache
 import com.linecorp.cse.reqshield.spring.webflux.config.LibAutoConfiguration as ReactiveAutoConfiguration
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.annotation.ReqShieldCacheable as SuspendCacheable
-import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.AsyncCache as SuspendAsyncCache
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.config.LibAutoConfiguration as SuspendAutoConfiguration
 
 private const val ID_COUNT = 1024
-private const val DIRECT_PREFIX = "direct::"
+private const val DIRECT_CACHE_NAME = "direct"
+
+/** The map key of an entry: the layout of the Redis implementations in the example modules. */
+private fun mapKeyOf(
+    cacheName: String,
+    key: String,
+) = "$cacheName::$key"
 
 /** Waits for the background cache writes of the warm-up calls. */
 private fun awaitEntries(
@@ -82,17 +88,24 @@ private fun awaitEntries(
 class MapReqShieldCache : ReqShieldCache<String> {
     val map = ConcurrentHashMap<String, ReqShieldData<String>>()
 
-    override fun get(key: String): ReqShieldData<String>? = map[key]
+    override fun get(
+        cacheName: String,
+        key: String,
+    ): ReqShieldData<String>? = map[mapKeyOf(cacheName, key)]
 
     override fun put(
+        cacheName: String,
         key: String,
         value: ReqShieldData<String>,
         timeToLiveMillis: Long,
     ) {
-        map[key] = value
+        map[mapKeyOf(cacheName, key)] = value
     }
 
-    override fun evict(key: String): Boolean = map.remove(key) != null
+    override fun evict(
+        cacheName: String,
+        key: String,
+    ): Boolean = map.remove(mapKeyOf(cacheName, key)) != null
 }
 
 open class BlockingProductService {
@@ -173,7 +186,7 @@ open class BlockingBenchConfig {
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 class SpringAspectHitBenchmark {
     private val ids = Array(ID_COUNT) { "$it" }
-    private val directKeys = Array(ID_COUNT) { "$DIRECT_PREFIX$it" }
+    private val directKeys = Array(ID_COUNT) { "$it" }
     private val supplier = Callable<String?> { "value" }
     private lateinit var context: AnnotationConfigApplicationContext
     private lateinit var service: BlockingProductService
@@ -188,10 +201,10 @@ class SpringAspectHitBenchmark {
             ReqShield(
                 ReqShieldConfiguration(
                     setCacheFunction = { key, data, ttl ->
-                        cache.put(key, data, ttl)
+                        cache.put(DIRECT_CACHE_NAME, key, data, ttl)
                         true
                     },
-                    getCacheFunction = { cache.get(it) },
+                    getCacheFunction = { cache.get(DIRECT_CACHE_NAME, it) },
                     executor = context.getBean("reqShieldExecutor", Executor::class.java),
                 ),
             )
@@ -331,22 +344,29 @@ class SpringAspectStampedeBenchmark {
 // core-spring-webflux: Mono aspect. Every arm ends in block().
 // ---------------------------------------------------------------------------------------------------------------
 
-class MapReactiveCache : ReactiveAsyncCache<String> {
+class MapReactiveCache : ReactiveReqShieldCache<String> {
     val map = ConcurrentHashMap<String, ReqShieldData<String>>()
 
-    override fun get(key: String): Mono<ReqShieldData<String>?> = Mono.justOrEmpty(map[key])
+    override fun get(
+        cacheName: String,
+        key: String,
+    ): Mono<ReqShieldData<String>?> = Mono.justOrEmpty(map[mapKeyOf(cacheName, key)])
 
     override fun put(
+        cacheName: String,
         key: String,
         value: ReqShieldData<String>,
         timeToLiveMillis: Long,
     ): Mono<Boolean> =
         Mono.fromCallable {
-            map[key] = value
+            map[mapKeyOf(cacheName, key)] = value
             true
         }
 
-    override fun evict(key: String): Mono<Boolean> = Mono.fromCallable { map.remove(key) != null }
+    override fun evict(
+        cacheName: String,
+        key: String,
+    ): Mono<Boolean> = Mono.fromCallable { map.remove(mapKeyOf(cacheName, key)) != null }
 }
 
 open class ReactiveProductService {
@@ -374,7 +394,7 @@ open class ReactiveBenchConfig {
     open fun slowReactiveService() = SlowReactiveService()
 
     @Bean
-    open fun asyncCache(): ReactiveAsyncCache<String> = MapReactiveCache()
+    open fun reqShieldCache(): ReactiveReqShieldCache<String> = MapReactiveCache()
 
     @Bean
     open fun productService() = ReactiveProductService()
@@ -385,7 +405,7 @@ open class ReactiveBenchConfig {
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 class WebfluxAspectHitBenchmark {
     private val ids = Array(ID_COUNT) { "$it" }
-    private val directKeys = Array(ID_COUNT) { "$DIRECT_PREFIX$it" }
+    private val directKeys = Array(ID_COUNT) { "$it" }
     private val supplier = Callable<Mono<String?>> { Mono.just("value") }
     private lateinit var context: AnnotationConfigApplicationContext
     private lateinit var service: ReactiveProductService
@@ -399,8 +419,10 @@ class WebfluxAspectHitBenchmark {
         direct =
             ReactorReqShield(
                 ReactorConfig(
-                    setCacheFunction = { key: String, data: ReqShieldData<String>, ttl: Long -> cache.put(key, data, ttl) },
-                    getCacheFunction = { key: String -> cache.get(key) },
+                    setCacheFunction = { key: String, data: ReqShieldData<String>, ttl: Long ->
+                        cache.put(DIRECT_CACHE_NAME, key, data, ttl)
+                    },
+                    getCacheFunction = { key: String -> cache.get(DIRECT_CACHE_NAME, key) },
                 ),
             )
         for (i in 0 until ID_COUNT) {
@@ -431,21 +453,28 @@ class WebfluxAspectHitBenchmark {
 // core-spring-webflux-kotlin-coroutine: suspend aspect. Every arm runs in runBlocking.
 // ---------------------------------------------------------------------------------------------------------------
 
-class MapSuspendCache : SuspendAsyncCache<String> {
+class MapSuspendCache : CoroutineReqShieldCache<String> {
     val map = ConcurrentHashMap<String, ReqShieldData<String>>()
 
-    override suspend fun get(key: String): ReqShieldData<String>? = map[key]
+    override suspend fun get(
+        cacheName: String,
+        key: String,
+    ): ReqShieldData<String>? = map[mapKeyOf(cacheName, key)]
 
     override suspend fun put(
+        cacheName: String,
         key: String,
         value: ReqShieldData<String>,
         timeToLiveMillis: Long,
     ): Boolean {
-        map[key] = value
+        map[mapKeyOf(cacheName, key)] = value
         return true
     }
 
-    override suspend fun evict(key: String): Boolean = map.remove(key) != null
+    override suspend fun evict(
+        cacheName: String,
+        key: String,
+    ): Boolean = map.remove(mapKeyOf(cacheName, key)) != null
 }
 
 open class SuspendProductService {
@@ -473,7 +502,7 @@ open class SuspendBenchConfig {
     open fun slowSuspendService() = SlowSuspendService()
 
     @Bean
-    open fun asyncCache(): SuspendAsyncCache<String> = MapSuspendCache()
+    open fun reqShieldCache(): CoroutineReqShieldCache<String> = MapSuspendCache()
 
     @Bean
     open fun productService() = SuspendProductService()
@@ -484,7 +513,7 @@ open class SuspendBenchConfig {
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 class CoroutineAspectHitBenchmark {
     private val ids = Array(ID_COUNT) { "$it" }
-    private val directKeys = Array(ID_COUNT) { "$DIRECT_PREFIX$it" }
+    private val directKeys = Array(ID_COUNT) { "$it" }
     private val supplier: suspend () -> String? = { "value" }
     private lateinit var context: AnnotationConfigApplicationContext
     private lateinit var service: SuspendProductService
@@ -498,8 +527,10 @@ class CoroutineAspectHitBenchmark {
         direct =
             CoroutineReqShield(
                 CoroutineConfig(
-                    setCacheFunction = { key: String, data: ReqShieldData<String>, ttl: Long -> cache.put(key, data, ttl) },
-                    getCacheFunction = { key: String -> cache.get(key) },
+                    setCacheFunction = { key: String, data: ReqShieldData<String>, ttl: Long ->
+                        cache.put(DIRECT_CACHE_NAME, key, data, ttl)
+                    },
+                    getCacheFunction = { key: String -> cache.get(DIRECT_CACHE_NAME, key) },
                 ),
             )
         runBlocking {

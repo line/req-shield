@@ -30,15 +30,22 @@ class ReqShieldCacheImpl<T>(
     private val redisTemplateForGlobalLock: RedisTemplate<String, String>,
 ) : ReqShieldCache<T>,
     GlobalLockSupport {
-    override fun get(key: String): ReqShieldData<T>? = redisTemplate.opsForValue()[key]
+    override fun get(
+        cacheName: String,
+        key: String,
+    ): ReqShieldData<T>? = redisTemplate.opsForValue()[redisKeyOf(cacheName, key)]
 
     override fun put(
+        cacheName: String,
         key: String,
         value: ReqShieldData<T>,
         timeToLiveMillis: Long,
-    ) = redisTemplate.opsForValue().set(key, value, Duration.ofMillis(timeToLiveMillis))
+    ) = redisTemplate.opsForValue().set(redisKeyOf(cacheName, key), value, Duration.ofMillis(timeToLiveMillis))
 
-    override fun evict(key: String): Boolean? = redisTemplate.delete(key)
+    override fun evict(
+        cacheName: String,
+        key: String,
+    ): Boolean? = redisTemplate.delete(redisKeyOf(cacheName, key))
 
     override fun globalLock(
         lockKey: String,
@@ -52,6 +59,15 @@ class ReqShieldCacheImpl<T>(
     ): Boolean = redisTemplateForGlobalLock.execute(UN_LOCK_SCRIPT, listOf(lockKey), token) == 1L
 
     companion object {
+        /**
+         * The Redis key of an entry: `{cacheName}::{key}`, the layout of `RedisCacheManager`. Versions before 1.4.0 gave
+         * the cache bean this key, so the entries that they wrote stay readable.
+         */
+        private fun redisKeyOf(
+            cacheName: String,
+            key: String,
+        ) = "$cacheName::$key"
+
         /** Compare-and-delete, so an expired holder cannot release the lock of the next holder. */
         private val UN_LOCK_SCRIPT =
             DefaultRedisScript(

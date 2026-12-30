@@ -19,8 +19,8 @@ package com.linecorp.cse.reqshield.spring.webflux.cache
 import reactor.util.context.ContextView
 
 /**
- * Implement alongside [AsyncCache] when the cache or the lock store of a request is chosen from the Reactor
- * `Context` of the caller (one store for each tenant, for example).
+ * Implement alongside [ReactiveReqShieldCache] when the cache or the lock store of a request is chosen from the
+ * Reactor `Context` of the caller (one store for each tenant, for example).
  *
  * Without it, a request can wait inside the JVM for a request of another store that works on the same key.
  */

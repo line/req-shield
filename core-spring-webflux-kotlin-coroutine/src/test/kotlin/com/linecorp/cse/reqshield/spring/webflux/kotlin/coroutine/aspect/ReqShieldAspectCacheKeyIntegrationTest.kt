@@ -18,7 +18,7 @@ package com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.aspect
 
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.annotation.ReqShieldCacheEvict
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.annotation.ReqShieldCacheable
-import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.AsyncCache
+import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.CoroutineReqShieldCache
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.config.LibAutoConfiguration
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -48,18 +48,20 @@ class ReqShieldAspectCacheKeyIntegrationTest {
     private lateinit var service: KeyService
 
     @Autowired
-    private lateinit var asyncCache: AsyncCache<String>
+    private lateinit var reqShieldCache: CoroutineReqShieldCache<String>
 
-    private suspend fun awaitEntry(key: String) =
-        withTimeout(5_000) {
-            while (asyncCache.get(key) == null) delay(5)
-        }
+    private suspend fun awaitEntry(
+        cacheName: String,
+        key: String,
+    ) = withTimeout(5_000) {
+        while (reqShieldCache.get(cacheName, key) == null) delay(5)
+    }
 
     @Test
     fun separatorInsideAnArgumentShouldNotShareAnEntry() =
         runBlocking {
             val first = service.document("a, b", "c")
-            awaitEntry("doc::SimpleKey [a\\, b, c]")
+            awaitEntry("doc", "SimpleKey [a\\, b, c]")
             val second = service.document("a", "b, c")
 
             assertEquals("doc(a, b|c)", first)
@@ -70,7 +72,7 @@ class ReqShieldAspectCacheKeyIntegrationTest {
     fun nullArgumentShouldNotShareAnEntryWithTheTextNull() =
         runBlocking {
             service.document(null, "x")
-            awaitEntry("doc::SimpleKey [\\0, x]")
+            awaitEntry("doc", "SimpleKey [\\0, x]")
             service.document("null", "x")
 
             assertEquals(2, service.callCount())
@@ -80,7 +82,7 @@ class ReqShieldAspectCacheKeyIntegrationTest {
     fun singleArgumentShouldBeTheKeyWithoutTheContinuation() =
         runBlocking {
             service.single("product-1")
-            awaitEntry("single::product-1")
+            awaitEntry("single", "product-1")
             service.single("product-1")
 
             assertEquals(1, service.callCount())
@@ -90,7 +92,7 @@ class ReqShieldAspectCacheKeyIntegrationTest {
     fun ordinaryArgumentsShouldKeepTheSimpleKeyLayoutAndHitTheEntry() =
         runBlocking {
             service.document("tenant", "7")
-            awaitEntry("doc::SimpleKey [tenant, 7]")
+            awaitEntry("doc", "SimpleKey [tenant, 7]")
             service.document("tenant", "7")
 
             assertEquals(1, service.callCount())
@@ -117,7 +119,7 @@ class ReqShieldAspectCacheKeyIntegrationTest {
     fun spelListKeyShouldNotShareAnEntryWhenAnElementHoldsTheSeparator() =
         runBlocking {
             val first = service.documentBySpelList("a,b", "c")
-            awaitEntry("doc::[a\\,b, c]")
+            awaitEntry("doc", "[a\\,b, c]")
             val second = service.documentBySpelList("a", "b,c")
 
             assertEquals("doc(a,b|c)", first)
@@ -129,20 +131,20 @@ class ReqShieldAspectCacheKeyIntegrationTest {
         runBlocking {
             service.documentBySpelList("a,b", "c")
             service.documentBySpelList("a", "b,c")
-            awaitEntry("doc::[a\\,b, c]")
-            awaitEntry("doc::[a, b\\,c]")
+            awaitEntry("doc", "[a\\,b, c]")
+            awaitEntry("doc", "[a, b\\,c]")
 
             service.evictDocumentBySpelList("a,b", "c")
 
-            assertNull(asyncCache.get("doc::[a\\,b, c]"))
-            assertNotNull(asyncCache.get("doc::[a, b\\,c]"))
+            assertNull(reqShieldCache.get("doc", "[a\\,b, c]"))
+            assertNotNull(reqShieldCache.get("doc", "[a, b\\,c]"))
         }
 
     @Test
     fun spelKeyThatSpringCannotConvertShouldUseItsOwnToString() =
         runBlocking {
             service.byFilter(Filter(1, 2))
-            awaitEntry("filter::Filter(tenant=1, id=2)")
+            awaitEntry("filter", "Filter(tenant=1, id=2)")
             service.byFilter(Filter(1, 2))
 
             assertEquals(1, service.callCount())
@@ -171,13 +173,13 @@ class ReqShieldAspectCacheKeyIntegrationTest {
         runBlocking {
             service.document("a, b", "c")
             service.document("a", "b, c")
-            awaitEntry("doc::SimpleKey [a\\, b, c]")
-            awaitEntry("doc::SimpleKey [a, b\\, c]")
+            awaitEntry("doc", "SimpleKey [a\\, b, c]")
+            awaitEntry("doc", "SimpleKey [a, b\\, c]")
 
             service.evictDocument("a, b", "c")
 
-            assertNull(asyncCache.get("doc::SimpleKey [a\\, b, c]"))
-            assertNotNull(asyncCache.get("doc::SimpleKey [a, b\\, c]"))
+            assertNull(reqShieldCache.get("doc", "SimpleKey [a\\, b, c]"))
+            assertNotNull(reqShieldCache.get("doc", "SimpleKey [a, b\\, c]"))
         }
 
     /** equals/hashCode are value based, but toString is the one of Object: "Aa" and "BB" give the same text. */
@@ -200,7 +202,7 @@ class ReqShieldAspectCacheKeyIntegrationTest {
         open fun queryKeyGenerator(): KeyGenerator = KeyGenerator { _, _, params -> Query(params[0] as String) }
 
         @Bean
-        open fun asyncCache(): AsyncCache<String> = InMemoryAsyncCache()
+        open fun reqShieldCache(): CoroutineReqShieldCache<String> = InMemoryCoroutineReqShieldCache()
 
         @Bean
         open fun keyService(): KeyService = KeyService()

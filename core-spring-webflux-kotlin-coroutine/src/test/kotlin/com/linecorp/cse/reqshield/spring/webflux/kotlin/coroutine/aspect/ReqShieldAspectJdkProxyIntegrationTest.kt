@@ -18,7 +18,7 @@ package com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.aspect
 
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.annotation.ReqShieldCacheEvict
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.annotation.ReqShieldCacheable
-import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.AsyncCache
+import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.CoroutineReqShieldCache
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.config.LibAutoConfiguration
 import com.linecorp.cse.reqshield.support.model.ReqShieldData
 import kotlinx.coroutines.runBlocking
@@ -71,13 +71,13 @@ class ReqShieldAspectJdkProxyIntegrationTest {
             AnnotationConfigApplicationContext(LibAutoConfiguration::class.java, TwoLabelServicesConfig::class.java).use { twoBeans ->
                 val alpha = twoBeans.getBean("alphaLabelService", LabelService::class.java)
                 val beta = twoBeans.getBean("betaLabelService", LabelService::class.java)
-                val cache = twoBeans.getBean(InMemoryAsyncCache::class.java)
+                val cache = twoBeans.getBean(InMemoryCoroutineReqShieldCache::class.java)
                 assertTrue(Proxy.isProxyClass(alpha.javaClass) && Proxy.isProxyClass(beta.javaClass))
 
                 assertEquals("alpha-1", alpha.label("1"))
-                await().atMost(Duration.ofSeconds(5)).until { runBlocking { cache.get("alpha::1") } != null }
+                await().atMost(Duration.ofSeconds(5)).until { runBlocking { cache.get("alpha", "1") } != null }
                 assertEquals("beta-1", beta.label("1"))
-                await().atMost(Duration.ofSeconds(5)).until { runBlocking { cache.get("beta::1") } != null }
+                await().atMost(Duration.ofSeconds(5)).until { runBlocking { cache.get("beta", "1") } != null }
 
                 // Both entries are now hits, and each bean still reads its own
                 assertEquals("alpha-1", alpha.label("1"))
@@ -98,24 +98,24 @@ class ReqShieldAspectJdkProxyIntegrationTest {
             AnnotationConfigApplicationContext(LibAutoConfiguration::class.java, TwoLabelServicesConfig::class.java).use { twoBeans ->
                 val alpha = twoBeans.getBean("alphaLabelService", LabelService::class.java)
                 val beta = twoBeans.getBean("betaLabelService", LabelService::class.java)
-                val cache = twoBeans.getBean(InMemoryAsyncCache::class.java) as InMemoryAsyncCache<String>
-                cache.put("alpha::1", ReqShieldData("alpha-1", 10_000), 10_000)
-                cache.put("beta::1", ReqShieldData("beta-1", 10_000), 10_000)
+                val cache = twoBeans.getBean(InMemoryCoroutineReqShieldCache::class.java) as InMemoryCoroutineReqShieldCache<String>
+                cache.put("alpha", "1", ReqShieldData("alpha-1", 10_000), 10_000)
+                cache.put("beta", "1", ReqShieldData("beta-1", 10_000), 10_000)
 
                 // Alpha resolves its eviction first, so beta must not reuse what alpha resolved
                 alpha.forget("1")
-                assertNull(cache.get("alpha::1"))
-                assertNotNull(cache.get("beta::1"))
+                assertNull(cache.get("alpha", "1"))
+                assertNotNull(cache.get("beta", "1"))
 
                 beta.forget("1")
-                assertNull(cache.get("beta::1"))
+                assertNull(cache.get("beta", "1"))
             }
         }
 
     @Configuration
     open class TwoLabelServicesConfig {
         @Bean
-        open fun asyncCache(): AsyncCache<String> = InMemoryAsyncCache()
+        open fun reqShieldCache(): CoroutineReqShieldCache<String> = InMemoryCoroutineReqShieldCache()
 
         @Bean
         open fun alphaLabelService(): LabelService = AlphaLabelService()
@@ -149,7 +149,7 @@ class ReqShieldAspectJdkProxyIntegrationTest {
     @Configuration
     open class TestConfig {
         @Bean
-        open fun asyncCache(): AsyncCache<String> = InMemoryAsyncCache()
+        open fun reqShieldCache(): CoroutineReqShieldCache<String> = InMemoryCoroutineReqShieldCache()
 
         @Bean
         open fun productNameService(): ProductNameService = ProductNameServiceImpl()

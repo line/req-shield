@@ -57,6 +57,9 @@ import java.util.concurrent.TimeUnit
 
 private val log = LoggerFactory.getLogger(ReqShieldAspectTest::class.java)
 
+/** Differs from the default TTL, so a test sees whether the aspect passes the TTL of the annotation. */
+private const val ANNOTATION_TTL_MILLIS = 12_345L
+
 class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
     private val executor = Executors.newScheduledThreadPool(2)
 
@@ -117,7 +120,7 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
     @Test
     fun repeatedCallsShouldResolveTheMethodOnceAndReuseOneReqShield() {
         // given
-        every { reqShieldCache.get(any()) } returns ReqShieldData(methodReturn, 1000)
+        every { reqShieldCache.get(any(), any()) } returns ReqShieldData(methodReturn, 1000)
         every { joinPoint.proceed() } answers { targetObject.cacheableWithCustomKey(argument) }
         val method = stubTargetMethod(TestBean::cacheableWithCustomKey.name)
 
@@ -137,7 +140,7 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
     fun repeatedEvictionsShouldResolveTheMethodOnce() {
         // given
         every { joinPoint.proceed() } returns null
-        every { reqShieldCache.evict(any()) } returns true
+        every { reqShieldCache.evict(any(), any()) } returns true
         stubTargetMethod(TestBean::evict.name)
 
         // when
@@ -145,7 +148,7 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
 
         // then
         verify(exactly = 1) { reqShieldAspect.getTargetMethod(joinPoint) }
-        verify(exactly = 3) { reqShieldCache.evict("$cacheName::$spelEvaluatedKey") }
+        verify(exactly = 3) { reqShieldCache.evict(cacheName, spelEvaluatedKey) }
     }
 
     @Test
@@ -155,17 +158,17 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
 
         // when
         stubTargetMethod(TestBean::cacheableWithDefaultKeyGenerator.name)
-        reqShieldAspect.getCacheableCacheKey(joinPoint)
+        reqShieldAspect.getCacheableReqShieldKey(joinPoint)
         stubTargetMethod(TestBean::cacheableWithKeyGenerator.name)
-        reqShieldAspect.getCacheableCacheKey(joinPoint)
+        reqShieldAspect.getCacheableReqShieldKey(joinPoint)
 
         // then
         verify(exactly = 0) { reqShieldAspect.createEvaluationContext(any(), any(), any()) }
 
         // when
         stubTargetMethod(TestBean::cacheableWithCustomKey.name)
-        reqShieldAspect.getCacheableCacheKey(joinPoint)
-        reqShieldAspect.getCacheableCacheKey(joinPoint)
+        reqShieldAspect.getCacheableReqShieldKey(joinPoint)
+        reqShieldAspect.getCacheableReqShieldKey(joinPoint)
 
         // then
         verify(exactly = 2) { reqShieldAspect.createEvaluationContext(any(), any(), any()) }
@@ -177,9 +180,9 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
         stubTargetMethod(TestBean::cacheableWithCustomKey.name)
 
         // when
-        val first = reqShieldAspect.getCacheableCacheKey(joinPoint)
+        val first = reqShieldAspect.getCacheableReqShieldKey(joinPoint)
         every { joinPoint.args } returns arrayOf(mapOf("x" to "otherX", "y" to "otherY"))
-        val second = reqShieldAspect.getCacheableCacheKey(joinPoint)
+        val second = reqShieldAspect.getCacheableReqShieldKey(joinPoint)
 
         // then
         assertEquals("$cacheName::$spelEvaluatedKey", first)
@@ -190,7 +193,7 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
     override fun verifyReqShieldCacheCreation() {
         // given
         val reqShieldData = ReqShieldData(methodReturn, 1000)
-        every { reqShieldCache.get(any()) } returns reqShieldData
+        every { reqShieldCache.get(any(), any()) } returns reqShieldData
         every { joinPoint.proceed() } answers { targetObject.cacheableWithCustomKey(argument) }
         val method = stubTargetMethod(TestBean::cacheableWithCustomKey.name)
 
@@ -208,7 +211,7 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
     @Test
     override fun reqShieldObjectShouldBeCreatedOnce() {
         // given
-        every { reqShieldCache.get(any()) } returns ReqShieldData(methodReturn, 1000)
+        every { reqShieldCache.get(any(), any()) } returns ReqShieldData(methodReturn, 1000)
         every { joinPoint.proceed() } answers { targetObject.cacheableWithCustomKey(argument) }
         val method = stubTargetMethod(TestBean::cacheableWithCustomKey.name)
 
@@ -232,7 +235,7 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
     @Test
     fun eachAnnotatedMethodShouldGetItsOwnReqShield() {
         // given
-        every { reqShieldCache.get(any()) } returns ReqShieldData(methodReturn, 1000)
+        every { reqShieldCache.get(any(), any()) } returns ReqShieldData(methodReturn, 1000)
         every { joinPoint.proceed() } answers { targetObject.cacheableWithCustomKey(argument) }
 
         // when
@@ -251,7 +254,7 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
     override fun verifyReqShieldCacheEviction() {
         // given
         val reqShieldData = ReqShieldData(methodReturn, 10000)
-        every { reqShieldCache.get(any()) } returns reqShieldData
+        every { reqShieldCache.get(any(), any()) } returns reqShieldData
         stubTargetMethod(TestBean::cacheableWithCustomKey.name)
         every { joinPoint.proceed() } answers { targetObject.cacheableWithCustomKey(argument) }
 
@@ -260,14 +263,14 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
         assertEquals(reqShieldData.value, cachedResult)
 
         // Validate cache eviction
-        every { reqShieldCache.evict(any()) } returns true
+        every { reqShieldCache.evict(any(), any()) } returns true
         stubTargetMethod(TestBean::evict.name)
 
         // when
         reqShieldAspect.aroundReqShieldCacheEvict(joinPoint)
 
-        // then the evicted key is the same namespaced key the cacheable advice used
-        verify(exactly = 1) { reqShieldCache.evict("$cacheName::$spelEvaluatedKey") }
+        // then the cache gets the same cache name and key that the cacheable advice gives it
+        verify(exactly = 1) { reqShieldCache.evict(cacheName, spelEvaluatedKey) }
     }
 
     @Test
@@ -278,7 +281,7 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
             invocations.add("method")
             "methodResult"
         }
-        every { reqShieldCache.evict(any()) } answers {
+        every { reqShieldCache.evict(any(), any()) } answers {
             invocations.add("evict")
             true
         }
@@ -306,7 +309,7 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
 
         // then
         assertEquals("method failed", exception.message)
-        verify(exactly = 0) { reqShieldCache.evict(any()) }
+        verify(exactly = 0) { reqShieldCache.evict(any(), any()) }
     }
 
     @Test
@@ -350,7 +353,8 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
         assertEquals(DEFAULT_LOCK_TIMEOUT_MILLIS, lockCall.timeToLiveMillis)
         assertEquals(lockCall.lockKey, unLockCall.lockKey)
         assertEquals(lockCall.token, unLockCall.token)
-        assertNotNull(globalLockCache.get("$cacheName::$spelEvaluatedKey"))
+        assertNotNull(globalLockCache.get(cacheName, spelEvaluatedKey))
+        assertEquals(listOf(ANNOTATION_TTL_MILLIS), globalLockCache.putTimeToLiveMillis)
     }
 
     @Test
@@ -361,7 +365,7 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
         // when, then
         assertEquals(
             "$cacheName::$spelEvaluatedKey",
-            reqShieldAspect.getCacheableCacheKey(joinPoint),
+            reqShieldAspect.getCacheableReqShieldKey(joinPoint),
         )
     }
 
@@ -375,12 +379,12 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
         // when, then
         assertEquals(
             "$cacheName::$keyGeneratorKey",
-            reqShieldAspect.getCacheableCacheKey(joinPoint),
+            reqShieldAspect.getCacheableReqShieldKey(joinPoint),
         )
         // the generator bean is looked up once and then cached
         assertEquals(
             "$cacheName::$keyGeneratorKey",
-            reqShieldAspect.getCacheableCacheKey(joinPoint),
+            reqShieldAspect.getCacheableReqShieldKey(joinPoint),
         )
         verify(exactly = 1) { beanFactory.getBean(cacheKeyGenerator, KeyGenerator::class.java) }
     }
@@ -394,17 +398,17 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
         assertEquals(
             // A single argument is the key itself; this one is a map, which is written by content
             "$cacheName::{x=paramX, y=paramY}",
-            reqShieldAspect.getCacheableCacheKey(joinPoint),
+            reqShieldAspect.getCacheableReqShieldKey(joinPoint),
         )
     }
 
     @Test
-    fun evictionKeyShouldUseTheSameNamespaceAsTheCacheableKey() {
+    fun evictionKeyShouldBeTheKeyOfTheCallWithoutTheCacheName() {
         // given
         stubTargetMethod(TestBean::evict.name)
 
         // when, then
-        assertEquals("$cacheName::$spelEvaluatedKey", reqShieldAspect.getCacheEvictCacheKey(joinPoint))
+        assertEquals(spelEvaluatedKey, reqShieldAspect.getCacheEvictKey(joinPoint))
     }
 
     @Test
@@ -415,7 +419,7 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
         // when, then
         val exception =
             assertThrows(IllegalArgumentException::class.java) {
-                reqShieldAspect.getCacheableCacheKey(joinPoint)
+                reqShieldAspect.getCacheableReqShieldKey(joinPoint)
             }
         assertTrue(exception.message!!.contains("mutually exclusive"))
     }
@@ -428,7 +432,7 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
         // when, then
         val exception =
             assertThrows(IllegalArgumentException::class.java) {
-                reqShieldAspect.getCacheableCacheKey(joinPoint)
+                reqShieldAspect.getCacheableReqShieldKey(joinPoint)
             }
         assertTrue(exception.message!!.contains("Null/blank key"))
     }
@@ -480,6 +484,7 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
             cacheName = "TestCacheName",
             key = "#paramMap['x'] + #paramMap['y']",
             isLocalLock = false,
+            timeToLiveMillis = ANNOTATION_TTL_MILLIS,
         )
         fun cacheableWithGlobalLock(paramMap: Map<String, String>): String = "ReturnValue: $paramMap"
 
@@ -499,7 +504,7 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
         ): Any = "KeyGeneratedByGenerator"
     }
 
-    /** Cache that opts in to global locking; it records every lock call so the token can be compared. */
+    /** Cache that opts in to global locking; it records the lock calls and the TTL of each write. */
     class GlobalLockReqShieldCache :
         ReqShieldCache<Product>,
         GlobalLockSupport {
@@ -516,20 +521,29 @@ class ReqShieldAspectTest : BaseReqShieldModuleSupportTest {
 
         val lockCalls: MutableList<LockCall> = Collections.synchronizedList(mutableListOf())
         val unLockCalls: MutableList<UnLockCall> = Collections.synchronizedList(mutableListOf())
+        val putTimeToLiveMillis: MutableList<Long> = Collections.synchronizedList(mutableListOf())
 
-        private val store = ConcurrentHashMap<String, ReqShieldData<Product>>()
+        private val store = ConcurrentHashMap<Pair<String, String>, ReqShieldData<Product>>()
 
-        override fun get(key: String): ReqShieldData<Product>? = store[key]
+        override fun get(
+            cacheName: String,
+            key: String,
+        ): ReqShieldData<Product>? = store[cacheName to key]
 
         override fun put(
+            cacheName: String,
             key: String,
             value: ReqShieldData<Product>,
             timeToLiveMillis: Long,
         ) {
-            store[key] = value
+            putTimeToLiveMillis.add(timeToLiveMillis)
+            store[cacheName to key] = value
         }
 
-        override fun evict(key: String): Boolean? = store.remove(key) != null
+        override fun evict(
+            cacheName: String,
+            key: String,
+        ): Boolean? = store.remove(cacheName to key) != null
 
         override fun globalLock(
             lockKey: String,

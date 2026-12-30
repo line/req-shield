@@ -20,9 +20,10 @@ import com.linecorp.cse.reqshield.kotlin.coroutine.ReqShield
 import com.linecorp.cse.reqshield.kotlin.coroutine.config.ReqShieldConfiguration
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.annotation.ReqShieldCacheEvict
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.annotation.ReqShieldCacheable
-import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.AsyncCache
+import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.CoroutineReqShieldCache
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.GlobalLockSupport
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.StoreScopeSupport
+import com.linecorp.cse.reqshield.support.key.CacheNamePrefix
 import com.linecorp.cse.reqshield.support.utils.cacheKeyOfArguments
 import com.linecorp.cse.reqshield.support.utils.cacheKeyOfValue
 import com.linecorp.cse.reqshield.support.utils.requireOwnToString
@@ -59,7 +60,7 @@ import kotlin.coroutines.Continuation
 
 @Aspect
 open class ReqShieldAspect<T>(
-    private val asyncCache: AsyncCache<T>,
+    private val reqShieldCache: CoroutineReqShieldCache<T>,
 ) : BeanFactoryAware,
     DisposableBean {
     private lateinit var beanFactory: BeanFactory
@@ -82,10 +83,10 @@ open class ReqShieldAspect<T>(
     private val parameterNameDiscoverer = DefaultParameterNameDiscoverer()
 
     /** Global locking is opt-in: only `isLocalLock = false` needs the cache to support it. */
-    private val lockSupport = asyncCache as? GlobalLockSupport
+    private val lockSupport = reqShieldCache as? GlobalLockSupport
 
     /** A cache that chooses its store from the coroutine context names that store, so requests of two stores do not wait for each other. */
-    private val storeScopeSupport = asyncCache as? StoreScopeSupport
+    private val storeScopeSupport = reqShieldCache as? StoreScopeSupport
 
     /** What a call of one intercepted method needs that does not depend on its arguments, such as the parsed SpEL key. */
     private val cacheableMethods = ConcurrentHashMap<MethodClassKey, CacheableMethod<T>>()
@@ -100,11 +101,10 @@ open class ReqShieldAspect<T>(
 
         return joinPoint.runCoroutine {
             val cacheable = getCacheableMethod(joinPoint)
-            val cacheKey = namespacedCacheKey(cacheable.keySource, joinPoint)
 
             cacheable.reqShield
                 .getAndSetReqShieldData(
-                    cacheKey,
+                    reqShieldKeyOf(cacheable.keySource, joinPoint),
                     {
                         joinPoint.proceedCoroutine().let { rtn ->
                             // A suspend function may still declare Mono as its return type.
@@ -125,7 +125,8 @@ open class ReqShieldAspect<T>(
         requireSuspendTarget(joinPoint, "ReqShieldCacheEvict")
 
         return joinPoint.runCoroutine {
-            val cacheKey = namespacedCacheKey(getEvictMethod(joinPoint), joinPoint)
+            val keySource = getEvictMethod(joinPoint)
+            val key = buildKey(keySource, joinPoint)
             // Evict after the method succeeded, like Spring's @CacheEvict default: a failing method
             // leaves the cache untouched, and a failing eviction is reported to the caller.
             val result =
@@ -137,7 +138,7 @@ open class ReqShieldAspect<T>(
                         rtn
                     }
                 }
-            asyncCache.evict(cacheKey)
+            reqShieldCache.evict(keySource.cacheName, key)
             result
         }
     }
@@ -146,8 +147,8 @@ open class ReqShieldAspect<T>(
         cacheableMethods.getOrResolve(joinPoint) {
             val method = getTargetMethod(joinPoint)
             val annotation = cacheableAnnotationOf(method)
-            val reqShield = reqShieldMap.computeIfAbsent(method) { createReqShield(method, annotation) }
             val keySource = createKeySource(method, annotation.cacheName, annotation.key, annotation.keyGenerator)
+            val reqShield = reqShieldMap.computeIfAbsent(method) { createReqShield(method, annotation, keySource) }
 
             CacheableMethod(keySource, reqShield, annotation.timeToLiveMillis)
         }
@@ -190,10 +191,20 @@ open class ReqShieldAspect<T>(
         AnnotationUtils.getAnnotation(method, ReqShieldCacheEvict::class.java)
             ?: throw IllegalArgumentException("ReqShieldCacheEvict annotation is required")
 
-    internal fun getCacheableCacheKey(joinPoint: ProceedingJoinPoint): String =
-        namespacedCacheKey(getCacheableMethod(joinPoint).keySource, joinPoint)
+    internal fun getCacheableReqShieldKey(joinPoint: ProceedingJoinPoint): String =
+        reqShieldKeyOf(
+            getCacheableMethod(joinPoint).keySource,
+            joinPoint,
+        )
 
-    internal fun getCacheEvictCacheKey(joinPoint: ProceedingJoinPoint): String = namespacedCacheKey(getEvictMethod(joinPoint), joinPoint)
+    /** The key that the cache gets for an evict. It holds no cache name. */
+    internal fun getCacheEvictKey(joinPoint: ProceedingJoinPoint): String = buildKey(getEvictMethod(joinPoint), joinPoint)
+
+    /** The key that [ReqShield] and its locks get for the call: the cache name, `::` and the key of the call. */
+    private fun reqShieldKeyOf(
+        keySource: KeySource,
+        joinPoint: ProceedingJoinPoint,
+    ): String = keySource.cacheNamePrefix.addTo(buildKey(keySource, joinPoint))
 
     /** Checks the key attributes and parses or looks up what they name, once per intercepted method. */
     private fun createKeySource(
@@ -217,11 +228,8 @@ open class ReqShieldAspect<T>(
         )
     }
 
-    /**
-     * The cache name is part of the key so that two annotations resolving the same key in different
-     * caches cannot share a cache entry - nor, since ReqShield locks on this key, a lock.
-     */
-    private fun namespacedCacheKey(
+    /** The key of the call, without the cache name: the cache gets the name apart. */
+    private fun buildKey(
         keySource: KeySource,
         joinPoint: ProceedingJoinPoint,
     ): String {
@@ -250,7 +258,7 @@ open class ReqShieldAspect<T>(
                 }}"
         }
 
-        return "${keySource.cacheName}::$key"
+        return key
     }
 
     /** Only a SpEL key reads a context, so the default key and a key generator never build one. */
@@ -278,19 +286,25 @@ open class ReqShieldAspect<T>(
     private fun createReqShield(
         method: Method,
         annotation: ReqShieldCacheable,
+        keySource: KeySource,
     ): ReqShield<T> {
         require(annotation.isLocalLock || lockSupport != null) {
             "isLocalLock = false on ${method.declaringClass.name}.${method.name} " +
-                "requires the AsyncCache bean to implement GlobalLockSupport"
+                "requires the CoroutineReqShieldCache bean to implement GlobalLockSupport"
         }
 
         val reqShieldConfiguration =
             ReqShieldConfiguration(
-                setCacheFunction = { key, reqShieldData, timeToLiveMillis ->
-                    asyncCache.put(key, reqShieldData, timeToLiveMillis)
+                setCacheFunction = { reqShieldKey, reqShieldData, timeToLiveMillis ->
+                    reqShieldCache.put(
+                        keySource.cacheName,
+                        keySource.cacheNamePrefix.removeFrom(reqShieldKey),
+                        reqShieldData,
+                        timeToLiveMillis,
+                    )
                 },
-                getCacheFunction = { key ->
-                    asyncCache.get(key)
+                getCacheFunction = { reqShieldKey ->
+                    reqShieldCache.get(keySource.cacheName, keySource.cacheNamePrefix.removeFrom(reqShieldKey))
                 },
                 globalLockFunction = lockSupport?.let { support -> { key, token, ttl -> support.globalLock(key, token, ttl) } },
                 globalUnLockFunction = lockSupport?.let { support -> { key, token -> support.globalUnLock(key, token) } },
@@ -389,7 +403,10 @@ open class ReqShieldAspect<T>(
         val cacheName: String,
         val expression: Expression?,
         val keyGenerator: KeyGenerator?,
-    )
+    ) {
+        /** Gives [ReqShield] the cache name in front of the key, and gives the cache the key alone. */
+        val cacheNamePrefix = CacheNamePrefix(cacheName)
+    }
 
     private class CacheableMethod<T>(
         val keySource: KeySource,

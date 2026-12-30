@@ -75,9 +75,9 @@ class ReqShieldAspectJdkProxyIntegrationTest {
             assertTrue(Proxy.isProxyClass(alpha.javaClass) && Proxy.isProxyClass(beta.javaClass))
 
             assertEquals("alpha-1", alpha.label("1"))
-            await().atMost(Duration.ofSeconds(5)).until { cache.get("alpha::1") != null }
+            await().atMost(Duration.ofSeconds(5)).until { cache.get("alpha", "1") != null }
             assertEquals("beta-1", beta.label("1"))
-            await().atMost(Duration.ofSeconds(5)).until { cache.get("beta::1") != null }
+            await().atMost(Duration.ofSeconds(5)).until { cache.get("beta", "1") != null }
 
             // Both entries are now hits, and each bean still reads its own
             assertEquals("alpha-1", alpha.label("1"))
@@ -98,16 +98,16 @@ class ReqShieldAspectJdkProxyIntegrationTest {
             val alpha = twoBeans.getBean("alphaLabelService", LabelService::class.java)
             val beta = twoBeans.getBean("betaLabelService", LabelService::class.java)
             val cache = twoBeans.getBean(ReqShieldAspectIntegrationTest.InMemoryReqShieldCache::class.java)
-            cache.put("alpha::1", ReqShieldData("alpha-1", 10_000), 10_000)
-            cache.put("beta::1", ReqShieldData("beta-1", 10_000), 10_000)
+            cache.put("alpha", "1", ReqShieldData("alpha-1", 10_000), 10_000)
+            cache.put("beta", "1", ReqShieldData("beta-1", 10_000), 10_000)
 
             // Alpha resolves its eviction first, so beta must not reuse what alpha resolved
             alpha.forget("1")
-            assertNull(cache.get("alpha::1"))
-            assertNotNull(cache.get("beta::1"))
+            assertNull(cache.get("alpha", "1"))
+            assertNotNull(cache.get("beta", "1"))
 
             beta.forget("1")
-            assertNull(cache.get("beta::1"))
+            assertNull(cache.get("beta", "1"))
         }
     }
 

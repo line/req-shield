@@ -56,7 +56,7 @@ class ReqShieldAspectStoreScopeIntegrationTest {
         assertEquals("value-of-id", service.get("id"))
         assertEquals(1, cache.scopeCalls.get())
         assertEquals("main-thread", cache.lastScopeThread)
-        await().atMost(Duration.ofSeconds(5)).until { cache.get("scoped::id") != null }
+        await().atMost(Duration.ofSeconds(5)).until { cache.get("scoped", "id") != null }
 
         repeat(3) { assertEquals("value-of-id", service.get("id")) }
 
@@ -80,24 +80,31 @@ class ReqShieldAspectStoreScopeIntegrationTest {
     class ScopedCache :
         ReqShieldCache<String>,
         StoreScopeSupport {
-        private val store = ConcurrentHashMap<String, ReqShieldData<String>>()
+        private val store = ConcurrentHashMap<Pair<String, String>, ReqShieldData<String>>()
         val scopeCalls = AtomicInteger()
 
         /** "main-thread" when the last scope call ran on the thread of the test, which is the caller. */
         @Volatile
         var lastScopeThread: String? = null
 
-        override fun get(key: String): ReqShieldData<String>? = store[key]
+        override fun get(
+            cacheName: String,
+            key: String,
+        ): ReqShieldData<String>? = store[cacheName to key]
 
         override fun put(
+            cacheName: String,
             key: String,
             value: ReqShieldData<String>,
             timeToLiveMillis: Long,
         ) {
-            store[key] = value
+            store[cacheName to key] = value
         }
 
-        override fun evict(key: String): Boolean? = store.remove(key) != null
+        override fun evict(
+            cacheName: String,
+            key: String,
+        ): Boolean? = store.remove(cacheName to key) != null
 
         override fun storeScope(): String {
             scopeCalls.incrementAndGet()

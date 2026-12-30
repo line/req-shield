@@ -16,21 +16,22 @@
 
 package com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.aspect
 
-import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.AsyncCache
+import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.CoroutineReqShieldCache
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.GlobalLockSupport
 import com.linecorp.cse.reqshield.support.model.ReqShieldData
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.currentCoroutineContext
 import java.util.concurrent.ConcurrentHashMap
 
-class InMemoryAsyncCache<T> :
-    AsyncCache<T>,
+class InMemoryCoroutineReqShieldCache<T> :
+    CoroutineReqShieldCache<T>,
     GlobalLockSupport {
     private data class Entry<T>(val data: ReqShieldData<T>, val expiresAt: Long)
 
     private data class Lock(val token: String, val expiresAt: Long)
 
-    private val store = ConcurrentHashMap<String, Entry<T>>()
+    /** Entries by (cacheName, key), as the aspect gave them apart. */
+    private val store = ConcurrentHashMap<Pair<String, String>, Entry<T>>()
     private val locks = ConcurrentHashMap<String, Lock>()
 
     /** Name of the thread that ran the most recent write, to tell which scope performed it. */
@@ -41,12 +42,16 @@ class InMemoryAsyncCache<T> :
     @Volatile
     var lastWriterCoroutineName: String? = null
 
-    override suspend fun get(key: String): ReqShieldData<T>? {
+    override suspend fun get(
+        cacheName: String,
+        key: String,
+    ): ReqShieldData<T>? {
         val now = System.currentTimeMillis()
-        return store[key]?.let { e -> if (now <= e.expiresAt) e.data else null }
+        return store[cacheName to key]?.let { e -> if (now <= e.expiresAt) e.data else null }
     }
 
     override suspend fun put(
+        cacheName: String,
         key: String,
         value: ReqShieldData<T>,
         timeToLiveMillis: Long,
@@ -54,11 +59,14 @@ class InMemoryAsyncCache<T> :
         lastWriterThread = Thread.currentThread().name
         lastWriterCoroutineName = currentCoroutineContext()[CoroutineName]?.name
         val expiresAt = System.currentTimeMillis() + timeToLiveMillis
-        store[key] = Entry(value, expiresAt)
+        store[cacheName to key] = Entry(value, expiresAt)
         return true
     }
 
-    override suspend fun evict(key: String): Boolean = store.remove(key) != null
+    override suspend fun evict(
+        cacheName: String,
+        key: String,
+    ): Boolean = store.remove(cacheName to key) != null
 
     /** In-memory equivalent of `SET lockKey token NX PX ttl`: the stored token identifies the owner. */
     override suspend fun globalLock(

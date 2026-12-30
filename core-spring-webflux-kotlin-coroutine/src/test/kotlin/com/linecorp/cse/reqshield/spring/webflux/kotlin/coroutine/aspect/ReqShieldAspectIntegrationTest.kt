@@ -18,7 +18,7 @@ package com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.aspect
 
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.annotation.ReqShieldCacheEvict
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.annotation.ReqShieldCacheable
-import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.AsyncCache
+import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.CoroutineReqShieldCache
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.config.LibAutoConfiguration
 import com.linecorp.cse.reqshield.support.spring.withNamedBean
 import kotlinx.coroutines.CoroutineScope
@@ -59,21 +59,18 @@ class ReqShieldAspectIntegrationTest {
     private lateinit var service: TestService
 
     @Autowired
-    private lateinit var asyncCache: AsyncCache<String>
+    private lateinit var reqShieldCache: CoroutineReqShieldCache<String>
 
     @Autowired
     private lateinit var applicationContext: ApplicationContext
 
-    /** The aspect namespaces every key with the cache name of the annotation. */
-    private fun cacheKeyOf(key: String) = "$CACHE_NAME::$key"
-
     private suspend fun awaitCachePut(
         key: String,
-        cache: AsyncCache<*> = asyncCache,
+        cache: CoroutineReqShieldCache<*> = reqShieldCache,
         timeoutMillis: Long = 1_000,
     ): Boolean =
         withTimeoutOrNull(timeoutMillis) {
-            while (cache.get(cacheKeyOf(key)) == null) {
+            while (cache.get(CACHE_NAME, key) == null) {
                 delay(5)
             }
             true
@@ -115,7 +112,7 @@ class ReqShieldAspectIntegrationTest {
 
             assertTrue(service.evict(key))
 
-            assertNull(asyncCache.get(cacheKeyOf(key)))
+            assertNull(reqShieldCache.get(CACHE_NAME, key))
         }
 
     @Test
@@ -127,19 +124,19 @@ class ReqShieldAspectIntegrationTest {
 
             assertFailsWith<IllegalStateException> { service.evictFailing(key) }
 
-            assertNotNull(asyncCache.get(cacheKeyOf(key)))
+            assertNotNull(reqShieldCache.get(CACHE_NAME, key))
         }
 
     @Test
-    fun shouldExposeTheCacheKeyUnderTheCacheNameNamespace() =
+    fun cacheShouldGetTheCacheNameAndTheKeyApart() =
         runBlocking {
             val key = "namespace-${System.nanoTime()}"
             service.get(key)
             assertTrue(awaitCachePut(key), "Timed out waiting for cache put for key=$key")
 
-            // The bare key must never be used: only the namespaced one carries the entry.
-            assertNull(asyncCache.get(key))
-            assertNotNull(asyncCache.get(cacheKeyOf(key)))
+            // The key that ReqShield gets carries the cache name, but the cache must get the key without it.
+            assertNull(reqShieldCache.get(CACHE_NAME, "$CACHE_NAME::$key"))
+            assertNotNull(reqShieldCache.get(CACHE_NAME, key))
         }
 
     @Test
@@ -154,7 +151,7 @@ class ReqShieldAspectIntegrationTest {
             val context = AnnotationConfigApplicationContext(*CONFIGURATIONS)
             val key = "owned-scope-${System.nanoTime()}"
             context.getBean(TestService::class.java).get(key)
-            val cache = context.getBean(InMemoryAsyncCache::class.java)
+            val cache = context.getBean(InMemoryCoroutineReqShieldCache::class.java)
 
             assertTrue(awaitCachePut(key, cache), "Timed out waiting for cache put for key=$key")
             assertEquals(ReqShieldAspect.OWNED_SCOPE_NAME, cache.lastWriterCoroutineName)
@@ -173,7 +170,7 @@ class ReqShieldAspectIntegrationTest {
             runBlocking {
                 val key = "user-scope-${System.nanoTime()}"
                 userContext.getBean(TestService::class.java).get(key)
-                val userCache = userContext.getBean(InMemoryAsyncCache::class.java)
+                val userCache = userContext.getBean(InMemoryCoroutineReqShieldCache::class.java)
 
                 assertTrue(awaitCachePut(key, userCache), "Timed out waiting for cache put for key=$key")
                 // Coroutine debug mode appends " @coroutine#N" to the thread name
@@ -203,7 +200,7 @@ class ReqShieldAspectIntegrationTest {
             runBlocking {
                 val key = "other-scope-${System.nanoTime()}"
                 otherContext.getBean(TestService::class.java).get(key)
-                val otherCache = otherContext.getBean(InMemoryAsyncCache::class.java)
+                val otherCache = otherContext.getBean(InMemoryCoroutineReqShieldCache::class.java)
 
                 assertTrue(awaitCachePut(key, otherCache), "Timed out waiting for cache put for key=$key")
                 assertEquals(ReqShieldAspect.OWNED_SCOPE_NAME, otherCache.lastWriterCoroutineName)
@@ -219,7 +216,7 @@ class ReqShieldAspectIntegrationTest {
     @Configuration
     open class TestConfig {
         @Bean
-        open fun asyncCache(): AsyncCache<String> = InMemoryAsyncCache()
+        open fun reqShieldCache(): CoroutineReqShieldCache<String> = InMemoryCoroutineReqShieldCache()
 
         @Bean
         open fun service(): TestService = TestService()

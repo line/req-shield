@@ -17,7 +17,7 @@
 package com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.aspect
 
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.annotation.ReqShieldCacheable
-import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.AsyncCache
+import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.CoroutineReqShieldCache
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.cache.StoreScopeSupport
 import com.linecorp.cse.reqshield.spring.webflux.kotlin.coroutine.config.LibAutoConfiguration
 import com.linecorp.cse.reqshield.support.model.ReqShieldData
@@ -46,12 +46,12 @@ class ReqShieldAspectStoreScopeIntegrationTest {
     private lateinit var service: ScopedService
 
     @Autowired
-    private lateinit var asyncCache: AsyncCache<String>
+    private lateinit var reqShieldCache: CoroutineReqShieldCache<String>
 
     @Test
     fun theStoreScopeOfTheCacheBeanShouldGetTheContextOfTheCallerOnceAndNotForAFreshEntry() =
         runBlocking<Unit> {
-            val cache = asyncCache as ScopedCache
+            val cache = reqShieldCache as ScopedCache
             val id = "p-${System.nanoTime()}"
 
             assertEquals("value-of-$id", withContext(Tenant("A")) { service.get(id) })
@@ -59,7 +59,7 @@ class ReqShieldAspectStoreScopeIntegrationTest {
             // One call for the request without an entry, with the context element of the caller
             assertEquals(listOf("A"), cache.scopes.toList())
             withTimeout(5_000) {
-                while (cache.get("scoped::$id") == null) delay(5)
+                while (cache.get("scoped", id) == null) delay(5)
             }
 
             repeat(3) { assertEquals("value-of-$id", withContext(Tenant("A")) { service.get(id) }) }
@@ -76,7 +76,7 @@ class ReqShieldAspectStoreScopeIntegrationTest {
     @Configuration
     open class ScopedConfig {
         @Bean
-        open fun asyncCache(): AsyncCache<String> = ScopedCache()
+        open fun reqShieldCache(): CoroutineReqShieldCache<String> = ScopedCache()
 
         @Bean
         open fun scopedService(): ScopedService = ScopedService()
@@ -88,25 +88,32 @@ class ReqShieldAspectStoreScopeIntegrationTest {
     }
 
     class ScopedCache :
-        AsyncCache<String>,
+        CoroutineReqShieldCache<String>,
         StoreScopeSupport {
-        private val store = ConcurrentHashMap<String, ReqShieldData<String>>()
+        private val store = ConcurrentHashMap<Pair<String, String>, ReqShieldData<String>>()
 
         /** The scope that each call of [storeScope] answered, in order. */
         val scopes = CopyOnWriteArrayList<String>()
 
-        override suspend fun get(key: String): ReqShieldData<String>? = store[key]
+        override suspend fun get(
+            cacheName: String,
+            key: String,
+        ): ReqShieldData<String>? = store[cacheName to key]
 
         override suspend fun put(
+            cacheName: String,
             key: String,
             value: ReqShieldData<String>,
             timeToLiveMillis: Long,
         ): Boolean {
-            store[key] = value
+            store[cacheName to key] = value
             return true
         }
 
-        override suspend fun evict(key: String): Boolean = store.remove(key) != null
+        override suspend fun evict(
+            cacheName: String,
+            key: String,
+        ): Boolean = store.remove(cacheName to key) != null
 
         override fun storeScope(context: CoroutineContext): String = context[Tenant]!!.id.also { scopes.add(it) }
     }
